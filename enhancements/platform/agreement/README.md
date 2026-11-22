@@ -1,5 +1,5 @@
 ---
-status: provisional
+status: implementable
 stage: alpha
 latest-milestone: "v0.1"
 ---
@@ -472,9 +472,10 @@ IAM or resource-manager controllers.
 ### Access Control
 
 Staff publish; users read and accept for themselves; services act in the
-platform context. Each resource gets a `ProtectedResource` under
-`config/protected-resources/agreements/` and roles under `config/roles/` in
-Milo, following the existing IAM pattern.
+platform context. The agreements IAM configuration ships in Milo under
+`config/services/agreements/iam/`, laid out like the quota service:
+`protected-resources/` holds one `ProtectedResource` per kind, `roles/` holds
+the roles below, and `policies/` holds the public read bindings.
 
 | Who | Context | Documents and revisions | Acceptances |
 | --- | --- | --- | --- |
@@ -487,7 +488,8 @@ Milo, following the existing IAM pattern.
 Users get acceptance permissions through the existing `iam-user-self-manage`
 role, which Milo binds to each user's own `User` object. That role has no
 `agreements.miloapis.com` permissions today, so the Milo change must add
-`documentacceptances.create`, `.get`, and `.list` to it. The
+`documentacceptances.create`, `.get`, and `.list` to it. The role stays in
+`config/roles/iam-user-self-manage.yaml`. The
 `DocumentAcceptance` protected resource declares `iam.miloapis.com/User` as a
 parent resource, the same way notification `Contact` does, so permissions
 granted on the `User` reach it.
@@ -497,8 +499,15 @@ already uses for public catalogs, such as quota `ResourceRegistration`, billing
 `MeterDefinition`, and service-catalog `Service`. A read-only role is bound to
 the `system:authenticated` group for each kind. The OpenFGA provider adds every
 `User` to that group, so no per-user setup is needed. A `PolicyBinding`
-`resourceSelector` takes one kind, so the role needs two bindings. They ship in
-Milo under `config/services/agreements/iam/`, laid out like the quota service.
+`resourceSelector` takes one kind, so the role needs two bindings, in
+`config/services/agreements/iam/policies/`.
+
+The bindings apply in every context, including the user context the portal
+calls from. For each request, the OpenFGA provider checks the kind-level
+`Root` object alongside the named object or its parent, and a kind-wide
+binding grants its role on that `Root` object. Quota's
+`authenticated-user-resource-registration-read` binding relies on the same
+check. The Chainsaw test in step 5 confirms it against a running deployment.
 
 ```yaml
 apiVersion: iam.miloapis.com/v1alpha1
@@ -589,23 +598,15 @@ Service and Privacy Policy objects; Milo ships only samples under
 
 ## Open Decisions
 
-The design above assumes the recommendation in each item. A rejection changes
-the sections each item names.
+One question remains open. It doesn't change the API, so it doesn't block
+steps 2–5; it must be settled before step 6 turns on acceptance in
+cloud-portal.
 
 <<[UNRESOLVED open decisions ]>>
 
 | Question | Recommendation | Why | Affects |
 | --- | --- | --- | --- |
-| Cluster-scoped or namespaced documents? | Cluster-scoped `Document` and `DocumentRevision` | Platform-wide documents; no tenant owns a `legal-documents` namespace | Resource model |
-| Which subjects in v1? | `User` and `Organization` | Sign-up terms are per user; contracts such as a DPA are per organization | Resource model, admission |
-| Where does `TermsAccepted` live? | A condition on the subject's own status | One place for every consumer to look; no extra resource per user | Controllers, integrations |
-| Does v1 block platform access? | No; publish the condition only, and gate access in a follow-up | Ships the record first, without risking locked-out users | Integrations |
-| Grace period after a new revision takes effect? | None in the API; publish with a future `effectiveDate` so users can accept early | Keeps the rule simple; the window before the date is the grace period | Lifecycle, controllers |
-| Can a minor revision skip re-acceptance? | Not in v1 | Every revision is a legal change until legal says otherwise | Resource model |
-| Can organization admins see members' acceptances for the organization? | Staff only in v1 | The owner rule shows each user only their own records | Access control |
-| Who owns milo#699? | Fold it into milo#707 and close it | Same work; one tracking issue | Delivery plan |
-| How do a customer's own members read their restricted document? | Design in the phase that builds customer-specific agreements; likely a `PolicyBinding` on each restricted `Document` granting read to that organization's members | Milo has no ready way to grant a kind's `hidden` subresource to one organization; v1 has no restricted documents | Access control |
-| How is an agreement signed outside the platform recorded? | Staff record it in the platform context, with new values such as `method: Offline` and a signature type for an external contract | Negotiated contracts are usually signed outside the portal; adding enum values in `v1alpha1` is non-breaking | Resource model, admission |
+| What happens to users who signed up before acceptance was recorded? | Pending legal input. Leaning: require acceptance at their next sign-in rather than backfill records | They clicked **Agree and continue**, but the platform stored nothing. A backfilled `DocumentAcceptance` would record an event the system never saw, with no version, timestamp, or context to back it | Integrations (cloud-portal), Delivery Plan step 6 |
 
 <<[/UNRESOLVED]>>
 
@@ -614,6 +615,16 @@ Resolved:
 | Question | Decision | Why | Affects |
 | --- | --- | --- | --- |
 | How do all signed-in users get read access to documents? | Bind `agreements.miloapis.com-document-viewer` to `system:authenticated` for `Document` and `DocumentRevision` | Same pattern as the quota, billing, and service-catalog public catalogs; the portal can't show terms without it | Access control |
+| Cluster-scoped or namespaced documents? | Cluster-scoped `Document` and `DocumentRevision` | Platform-wide documents; no tenant owns a `legal-documents` namespace | Resource model |
+| Which subjects in v1? | `User` and `Organization` | Sign-up terms are per user; contracts such as a DPA are per organization | Resource model, admission |
+| Where does `TermsAccepted` live? | A condition on the subject's own status | One place for every consumer to look; no extra resource per user | Controllers, integrations |
+| Does v1 block platform access? | No; publish the condition only, and gate access in a follow-up | Ships the record first, without risking locked-out users | Integrations |
+| Grace period after a new revision takes effect? | None in the API; publish with a future `effectiveDate` so users can accept early | Keeps the rule simple; the window before the date is the grace period | Lifecycle, controllers |
+| Can a minor revision skip re-acceptance? | Not in v1 | Every revision is a legal change until legal says otherwise | Resource model |
+| Can organization admins see members' acceptances for the organization? | Staff only in v1 | The owner rule shows each user only their own records | Access control |
+| Who owns milo#699? | Folded into milo#707; #699 closed as a duplicate | Same work; one tracking issue | Delivery plan |
+| How do a customer's own members read their restricted document? | Deferred to the phase that builds customer-specific agreements; likely a `PolicyBinding` on each restricted `Document` granting read to that organization's members | Milo has no ready way to grant a kind's `hidden` subresource to one organization; v1 has no restricted documents | Access control |
+| How is an agreement signed outside the platform recorded? | Deferred to the same phase; likely staff record it in the platform context, with new values such as `method: Offline` and a signature type for an external contract | Negotiated contracts are usually signed outside the portal; adding enum values in `v1alpha1` is non-breaking | Resource model, admission |
 
 ## Delivery Plan
 
@@ -622,12 +633,17 @@ reviewable steps (2–5); the consumer work in step 6 follows in parallel once t
 API is deployed. The 2025 branches are a reference
 to port from, not a base to rebase.
 
-1. **Settle the design.** Resolve the open decisions above and move this
-   enhancement to `implementable`.
+1. **Settle the design.** Done: the open decisions above are resolved and
+   this enhancement is `implementable`. The pre-launch sign-up question stays
+   open and gates step 6 only.
 2. **API types** (`milo-os/milo`). Add `pkg/apis/agreements/v1alpha1` and
-   register the group everywhere a new group needs it, using the Notes
-   graduation commit `3376b3c3` as the checklist: scheme, controller manager,
-   CRD kustomization, protected resources, roles, and webhook manifests.
+   register the group everywhere a new group needs it. The Notes graduation
+   commit `3376b3c3` is the starting checklist (scheme, controller manager,
+   CRD kustomization, and webhook manifests), with two changes since it
+   landed: the IAM configuration goes under `config/services/agreements/iam/`
+   and joins `config/services/kustomization.yaml`, and each CRD declares
+   `discovery.miloapis.com/parent-contexts=Platform,Organization,User` so the
+   kinds appear in discovery where the portals call from.
 3. **Admission** (`milo-os/milo`). Mutating and validating webhooks for all
    three kinds, plus the owner-field and selectable-field annotations.
 4. **Controllers and access** (`milo-os/milo`). The three reconcilers, the
@@ -658,3 +674,6 @@ to port from, not a base to rebase.
 - 2026-11-20: Design revised to fix the gaps found in the 2025 code and to use
   Milo's access rules. Customer-specific agreements reserved and acceptance
   integrity tightened after review.
+- 2026-11-22: Open decisions resolved and status moved to `implementable`.
+  Milo paths updated to the current `config/services/` layout. The pre-launch
+  sign-up question added as the one remaining open item.
