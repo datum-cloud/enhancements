@@ -165,12 +165,13 @@ in behavior starts as a change to the contract and its scenarios, and the SDK
 then adopts it. The contract covers:
 
 - the object model, error kinds, and the exact state names: `connecting`,
-  `up`, `fallback`, `down`, `revoked`, `replaced`;
+  `up`, `fallback`, `down`, `revoked`, `replaced`, `incompatible`;
 - the client lifecycle: each attempt, the exponential backoff, refetching a
   refused credential once before giving up, network changes, and how events
   reach a slow reader;
 - credential types, credential sources, and the grant format;
-- the MASQUE tunnel on the wire: the request, how refusals map to errors, how
+- the MASQUE tunnel on the wire: the request and the contract version it
+  carries, how refusals map to errors, how
   the assigned network is built, packet rules, and HTTP/2 fallback with the
   move back to HTTP/3;
 - device modes, applying the network to the host, and logging rules;
@@ -225,7 +226,7 @@ The suite is a test provider plus the contract's scenarios. The provider
 speaks real CONNECT-IP over HTTP/3 and HTTP/2, and a test can change its
 behavior between steps: refuse HTTP/3, rotate its token, end a session.
 
-The contract lists 57 scenarios, grouped as Core, Credentials, MASQUE and
+The contract lists 60 scenarios, grouped as Core, Credentials, MASQUE and
 Devices. A release of the SDK requires a passing run against the contract
 version it claims.
 
@@ -233,9 +234,21 @@ version it claims.
 
 - The contract carries a version. A change that an existing SDK release would
   fail is a new major version.
-- The SDK states the contract version it meets, readable at run time.
-- Whether the SDK also sends that version to the provider is the open point
-  under [Monitoring Requirements](#monitoring-requirements).
+- The SDK states the contract version it meets, readable at run time, and
+  sends it on every connection as `galactic-contract-version`.
+- The provider admits a client whose contract major version it supports.
+  While the contract is at version 0, each minor version counts as a major
+  version.
+- The provider refuses a missing or unsupported contract version with a
+  compatibility refusal that lists the versions it supports. The SDK reports
+  it as its own error kind, `IncompatibleContract`, and ends in the terminal
+  state `incompatible`, never as a credential or configuration problem.
+- The SDK SHOULD also send its build version, as `galactic-sdk-version`, for
+  diagnostics only. Compatibility depends on the contract version alone: a
+  compatible client that omits its build version still connects.
+- Conformance scenarios MASQUE-23 to MASQUE-25 cover both outcomes.
+
+See the contract's [Contract version](contract.md#contract-version) section.
 
 ## Production Readiness Review Questionnaire
 
@@ -304,16 +317,10 @@ No.
 
 #### How can an operator determine if the feature is in use by workloads?
 
-<<[UNRESOLVED client identification and contract version ]>>
-The provider cannot tell which SDK version a client runs, or which contract
-version it meets. Should the SDK send both when it connects? That would let
-the provider:
-
-- count sessions per SDK version;
-- refuse a contract major version it no longer supports, with a refusal the
-  SDK reports as its own error kind rather than as a credential or
-  configuration problem.
-<<[/UNRESOLVED]>>
+Every client sends the contract version it meets when it connects, and
+usually its SDK build version too (see [Versioning](#versioning)). The
+provider counts sessions by contract version, and by build version where the
+client sent one.
 
 #### How can someone using this feature know that it is working for their instance?
 
@@ -333,13 +340,14 @@ reconnect once HTTP/3 becomes available.
 #### What are the SLIs (Service Level Indicators) an operator can use to determine the health of the service?
 
 - [x] Other
-  - Details: the provider's session metrics, split by SDK version once
-    clients identify themselves.
+  - Details: the provider's session metrics, split by contract version and by
+    SDK build version.
 
 #### Are there any missing metrics that would be useful to have to improve observability of this feature?
 
-Sessions, refusals and fallbacks per SDK version, which need the client
-identification above.
+Sessions, refusals and fallbacks per contract version and SDK build version,
+from the version headers clients send. Compatibility refusals by contract
+version show which clients still need to upgrade.
 
 ### Dependencies
 
@@ -408,16 +416,25 @@ It doesn't depend on it. Clients connect to the MASQUE provider directly.
   - Mitigations: none needed; the tunnel works over HTTP/2.
   - Diagnostics: the SDK logs each transport failure.
   - Testing: conformance scenario MASQUE-05.
+- The provider no longer supports the SDK's contract version
+  - Detection: the client reports `incompatible`, with the versions the
+    provider supports.
+  - Mitigations: upgrade the application to an SDK release that meets a
+    supported contract version.
+  - Diagnostics: the provider counts compatibility refusals by contract
+    version.
+  - Testing: conformance scenario MASQUE-25.
 
 #### What steps should be taken if SLOs are not being met to determine the problem?
 
-Compare session failures by SDK version, once clients identify themselves, to
-tell a client bug from a provider problem.
+Compare session failures by SDK build version and contract version to tell a
+client bug from a provider problem.
 
 ## Implementation History
 
 - 2026-12-02: SDK contract drafted, and this enhancement opened as
-  `provisional`.
+  `provisional`. The SDK sends its contract version when it connects, and an
+  unsupported version is refused with a compatibility error.
 
 ## Drawbacks
 

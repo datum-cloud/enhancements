@@ -99,6 +99,7 @@ idiomatic:
 | `CredentialRefused` | The provider refused the credential | Refetch once, then `Revoked` if refused again |
 | `Revoked` | The credential stays refused | Terminal |
 | `Replaced` | Another session took over this client's identity | Terminal |
+| `IncompatibleContract` | The provider doesn't support the contract version the SDK meets. Carries the versions the provider supports | Terminal |
 | `NetworkChanged` | The client ended a tunnel because the host network changed | Reported with a `down` event, never terminal |
 | `NoAssignment` | The provider admitted the request but assigned no address | Retried with backoff |
 | `ProviderStatus` | The provider refused the request, with its HTTP status | See [Refusals](#refusals) |
@@ -124,6 +125,7 @@ optionally a backoff policy and a logger. Creating it MUST fail with
 | `down` | Not forwarding; waiting to reconnect, or idle | No |
 | `revoked` | The credential stays refused | Yes |
 | `replaced` | Another session took over | Yes |
+| `incompatible` | The provider doesn't support the SDK's contract version | Yes |
 
 The state names are part of the contract. The SDK MUST expose states with
 these names, or map to them one to one.
@@ -137,7 +139,9 @@ Running the client keeps the tunnel up until one of:
 
 - the caller stops it, which is not an error, whatever the client was doing;
 - the credential is revoked, which ends the run with `Revoked`;
-- the session is replaced, which ends the run with `Replaced`.
+- the session is replaced, which ends the run with `Replaced`;
+- the provider refuses the SDK's contract version, which ends the run with
+  `IncompatibleContract`.
 
 No other failure ends the run. Each attempt:
 
@@ -152,7 +156,7 @@ No other failure ends the run. Each attempt:
 
 | Outcome | Client action |
 |---------|---------------|
-| `Revoked` or `Replaced` | Report the terminal state and end the run with that error |
+| `Revoked`, `Replaced` or `IncompatibleContract` | Report the terminal state and end the run with that error |
 | The host network changed | Report `down` with `NetworkChanged`, reset the backoff, reconnect at once |
 | `CredentialRefused` before the tunnel came up, first time | Fetch the credential again. The same credential revokes. A different one is tried at once, without a backoff wait |
 | `CredentialRefused` before the tunnel came up, with a refetched credential | Report `revoked` and end the run with `Revoked` |
@@ -178,7 +182,7 @@ sees the latest.
 |-------------|---------|
 | `connecting` | nothing |
 | `up`, `fallback` | network and path |
-| `down`, `revoked`, `replaced` | error |
+| `down`, `revoked`, `replaced`, `incompatible` | error |
 
 When the provider updates the network during a session, the client reports
 its current state again, `up` or `fallback`, with the updated network. See
@@ -282,10 +286,28 @@ The client opens the tunnel with one Extended CONNECT request:
 | `capsule-protocol` | `?1` |
 | `authorization` | `Bearer <token>` |
 | `galactic-vpc` | `vpc` |
+| `galactic-contract-version` | The contract version the SDK meets, such as `0.1` |
+| `galactic-sdk-version` | Optional. The SDK's build version, for diagnostics |
 
 The client fails the attempt when the provider does not support Extended
 CONNECT and, over HTTP/3, HTTP Datagrams. It keeps an idle session alive and
 ends a session when the provider goes silent.
+
+### Contract version
+
+The client MUST send `galactic-contract-version` on every request. It is the
+same version the SDK reports at run time.
+
+The provider supports a set of contract versions and admits a request whose
+version has the same major version as one of them. While the contract is at
+version 0, each minor version counts as a major version: `0.1` and `0.2` are
+not compatible. A request without a version, or with one the provider doesn't
+support, is refused as described in [Refusals](#refusals).
+
+`galactic-sdk-version` names the SDK build, such as a release tag, so the
+provider can count and diagnose sessions by build. The SDK SHOULD send it. The
+provider MUST NOT refuse a request because it is missing or because of its
+value: compatibility is decided by the contract version alone.
 
 ### Refusals
 
@@ -293,7 +315,8 @@ ends a session when the provider goes silent.
 |-------------------|---------|---------------|
 | 401 | The credential expired | `CredentialRefused` |
 | 403 | The credential was rotated, disabled or retired, or the VPC doesn't match | `CredentialRefused` |
-| 400, 404, 421 | A configuration problem | End the attempt without trying the other transport |
+| 400 with a `galactic-contract-versions` header | The provider doesn't support the request's contract version. The header lists the versions it supports, comma-separated | `IncompatibleContract`, carrying the supported versions, without trying the other transport |
+| 400 without that header, 404, 421 | A configuration problem | End the attempt without trying the other transport |
 | 503 over HTTP/3 | The provider refuses HTTP/3 on this path | Fall back to HTTP/2 |
 | Any other refusal, or a connection failure | | Fall back to HTTP/2 when allowed, otherwise end the attempt |
 
@@ -416,7 +439,9 @@ test provider that can:
 - rotate its token, so open sessions stay and new ones need the new token;
 - end the open session, as it does when a grant expires;
 - end the old session when a new one for the same connector is admitted;
-- report which transports it admitted, in order.
+- report which transports it admitted, in order;
+- support a configured set of contract versions, and report the version
+  headers each request carried.
 
 ### Core
 
@@ -486,6 +511,9 @@ test provider that can:
 | MASQUE-20 | New routes during a session are reported with the current state, without a reconnect |
 | MASQUE-21 | A new assignment during a session changes the address, and one with no IPv6 prefix leads to a reconnect |
 | MASQUE-22 | Packets to destinations outside the routes are dropped and counted, over both transports |
+| MASQUE-23 | Every request carries the contract version the SDK reports at run time, over both transports |
+| MASQUE-24 | A client that sends no SDK build version, with a supported contract version, is admitted and reports `up` |
+| MASQUE-25 | A refused contract version reports `incompatible` and ends the run with `IncompatibleContract`, carrying the provider's supported versions, without trying the other transport or retrying |
 
 ### Devices
 
@@ -506,6 +534,3 @@ These need a decision before the contract reaches version 1:
 2. **Userspace mode.** Server applications usually can't create a virtual
    interface. Reaching the gVPC through connections the SDK opens and accepts
    on the application's behalf needs its own part of the contract.
-
-How the SDK identifies itself and the contract version it meets is an open
-point of the enhancement this contract belongs to.
