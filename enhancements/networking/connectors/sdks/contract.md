@@ -42,8 +42,8 @@ Configuring the host's network ([Applying the network](#applying-the-network))
 is optional and platform-specific.
 
 Out of scope for this version: tunnel protocols other than MASQUE, a
-connection profile fetched from Datum's API, a userspace network stack, IPv4,
-and DNS. See [Open questions](#open-questions).
+connection profile fetched from Datum's API, IPv4, and DNS servers assigned by
+the provider. A userspace mode is an [open question](#open-questions).
 
 ## Object model
 
@@ -84,7 +84,7 @@ keeps the meaning each object has here.
 | `packetsOut`, `bytesOut` | Packets and bytes sent into the tunnel |
 | `packetsIn`, `bytesIn` | Packets and bytes delivered to the device |
 | `reconnects` | Tunnels that came up and later went down |
-| `dropped` | Device packets the client did not send, such as those from outside the assigned prefix |
+| `dropped` | Device packets the client did not send, such as those from outside the assigned prefix or to destinations outside the routes |
 | `path` | The path of the current or last tunnel |
 
 Counters MUST NOT reset while the client exists.
@@ -179,6 +179,10 @@ sees the latest.
 | `connecting` | nothing |
 | `up`, `fallback` | network and path |
 | `down`, `revoked`, `replaced` | error |
+
+When the provider updates the network during a session, the client reports
+its current state again, `up` or `fallback`, with the updated network. See
+[Network updates](#network-updates).
 
 ### Snapshots
 
@@ -314,8 +318,19 @@ For example, an assignment of `2001:db8:1::/96` gives the address
 `2001:db8:1::1`, and a range from `2001:db8:ff::` to
 `2001:db8:ff:ffff:ffff:ffff:ffff:ffff` gives the route `2001:db8:ff::/48`.
 
-The network reported for a session does not change during it, in this
-version.
+### Network updates
+
+RFC 9484 lets the provider send `ADDRESS_ASSIGN` and `ROUTE_ADVERTISEMENT`
+capsules again during a session. The client builds the network from them by
+the same rules and, when the result differs from the current network:
+
+- reports its current state again, `up` or `fallback`, with the new network,
+  without a reconnect;
+- updates the network snapshot, and applies the source and destination rules
+  in [Packets](#packets) to the new network at once.
+
+An update that assigns no IPv6 prefix ends the session, and the client
+reconnects.
 
 ### Packets
 
@@ -323,6 +338,9 @@ version.
   drops datagrams on any other context, such as the provider's MTU probes.
 - **Source.** The client sends only IPv6 packets whose source is inside the
   assigned prefix, and counts the rest as `dropped`.
+- **Destination.** The client sends only packets whose destination is inside
+  one of the network's routes, and counts the rest as `dropped`. Both
+  transports apply this rule.
 - **Hop limit.** As RFC 9484 section 4.3 requires, the client decrements each
   packet's hop limit and drops a packet whose hop limit would reach zero.
 - **Too big.** A packet larger than the path can carry is not sent. The
@@ -391,7 +409,8 @@ The SDK conforms when it passes every scenario. The scenarios run against a
 test provider that can:
 
 - accept a configured token and VPC, and refuse others;
-- assign a configured prefix and advertise configured routes;
+- assign a configured prefix and advertise configured routes, and send a new
+  assignment or new routes during a session;
 - answer the packets a client sends;
 - leave HTTP/3 unanswered, or refuse it with a given status;
 - rotate its token, so open sessions stay and new ones need the new token;
@@ -464,6 +483,9 @@ test provider that can:
 | MASQUE-17 | Packets from outside the prefix are dropped and counted |
 | MASQUE-18 | A malformed capsule ends the session |
 | MASQUE-19 | The network is built from the assignment and routes as specified |
+| MASQUE-20 | New routes during a session are reported with the current state, without a reconnect |
+| MASQUE-21 | A new assignment during a session changes the address, and one with no IPv6 prefix leads to a reconnect |
+| MASQUE-22 | Packets to destinations outside the routes are dropped and counted, over both transports |
 
 ### Devices
 
@@ -478,21 +500,12 @@ test provider that can:
 These need a decision before the contract reaches version 1:
 
 1. **Replaced sessions.** The provider can't yet say why it ended a session,
-   so a replaced session looks like a dropped one and reconnects. The SDK can
-   report `Replaced` only once the provider signals it.
-2. **Connection profile.** The SDK will want one call that takes a token,
-   fetches the tunnel configuration from Datum's API, and connects. The API
-   doesn't exist yet.
-3. **Userspace mode.** Server applications usually can't create a virtual
-   interface. Reaching the gVPC through sockets inside the SDK needs its own
-   part of the contract.
-4. **Network updates.** RFC 9484 lets the provider assign addresses and
-   advertise routes again during a session. Whether the client reports an
-   updated network is open.
-5. **Contract versioning.** How the SDK reports the contract version it meets,
-   and how the provider rejects an SDK release it doesn't support.
-6. **Destination filter.** Whether the client drops packets to destinations
-   outside the advertised routes, and counts them as `dropped`, or sends them
-   for the provider to drop. Either way, both transports behave the same.
-7. **DNS.** RFC 9484 extensions let the provider assign DNS servers. Whether
-   the network includes them, and when the provider sends them, is open.
+   so a replaced session looks like a dropped one and reconnects. The contract
+   needs the signal the provider will send, and CORE-12 can't be checked
+   against a real provider until it does.
+2. **Userspace mode.** Server applications usually can't create a virtual
+   interface. Reaching the gVPC through connections the SDK opens and accepts
+   on the application's behalf needs its own part of the contract.
+
+How the SDK identifies itself and the contract version it meets is an open
+point of the enhancement this contract belongs to.

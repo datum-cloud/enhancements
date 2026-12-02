@@ -89,7 +89,7 @@ who support them, depend on that behavior being written down and tested.
 - Datum's own desktop application and CLI. They use the SDK, but are tracked
   separately.
 - IPv4 inside the tunnel and DNS for gVPC names. The provider carries IPv6
-  only today, and the contract records DNS as an open question.
+  only today and assigns no DNS servers.
 
 ## Proposal
 
@@ -225,7 +225,7 @@ The suite is a test provider plus the contract's scenarios. The provider
 speaks real CONNECT-IP over HTTP/3 and HTTP/2, and a test can change its
 behavior between steps: refuse HTTP/3, rotate its token, end a session.
 
-The contract lists 54 scenarios, grouped as Core, Credentials, MASQUE and
+The contract lists 57 scenarios, grouped as Core, Credentials, MASQUE and
 Devices. A release of the SDK requires a passing run against the contract
 version it claims.
 
@@ -234,6 +234,8 @@ version it claims.
 - The contract carries a version. A change that an existing SDK release would
   fail is a new major version.
 - The SDK states the contract version it meets, readable at run time.
+- Whether the SDK also sends that version to the provider is the open point
+  under [Monitoring Requirements](#monitoring-requirements).
 
 ## Production Readiness Review Questionnaire
 
@@ -302,10 +304,15 @@ No.
 
 #### How can an operator determine if the feature is in use by workloads?
 
-<<[UNRESOLVED client identification ]>>
-The provider cannot tell which SDK version a client runs. Should the SDK send
-its version and its contract version when it connects, so the provider can
-count sessions per version?
+<<[UNRESOLVED client identification and contract version ]>>
+The provider cannot tell which SDK version a client runs, or which contract
+version it meets. Should the SDK send both when it connects? That would let
+the provider:
+
+- count sessions per SDK version;
+- refuse a contract major version it no longer supports, with a refusal the
+  SDK reports as its own error kind rather than as a credential or
+  configuration problem.
 <<[/UNRESOLVED]>>
 
 #### How can someone using this feature know that it is working for their instance?
