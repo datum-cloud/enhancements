@@ -2,12 +2,11 @@
 
 **Status:** draft, contract version 0.1.
 
-This document defines what the Datum Connect SDK does, in every
-implementation: the objects it exposes, the client's states and how it moves
-between them, how it handles credentials, and how it behaves on the wire. It
-describes behavior, not how an implementation achieves it. Every
-implementation conforms to this contract and proves it with the scenarios in
-[Conformance](#conformance).
+This document defines what the Datum Connect SDK does: the objects it
+exposes, the client's states and how it moves between them, how it handles
+credentials, and how it behaves on the wire. It describes behavior, not how
+the SDK achieves it. The SDK conforms to this contract and proves it with the
+scenarios in [Conformance](#conformance).
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 [RFC 2119](https://datatracker.ietf.org/doc/html/rfc2119).
@@ -27,17 +26,17 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 
 ## Scope
 
-An SDK connects one application or device to one Datum Galactic VPC (gVPC)
+The SDK connects one application or device to one Datum Galactic VPC (gVPC)
 from outside Datum's platform. It keeps a tunnel up, reports the network the
 provider assigns, and moves IP packets between the tunnel and a device.
 
-The contract has three parts, each of which an SDK claims separately:
+The contract has three parts:
 
-| Part | What it covers | Required |
-|------|----------------|----------|
-| Core | The client, its states and events, reconnects, credentials | Every SDK |
-| MASQUE | The CONNECT-IP tunnel over HTTP/3 and HTTP/2 | Every SDK |
-| Device modes | Where packets come from and go to | Each SDK lists the modes it supports |
+| Part | What it covers |
+|------|----------------|
+| Core | The client, its states and events, reconnects, credentials |
+| MASQUE | The CONNECT-IP tunnel over HTTP/3 and HTTP/2 |
+| Device modes | Where packets come from and go to |
 
 Configuring the host's network ([Applying the network](#applying-the-network))
 is optional and platform-specific.
@@ -48,9 +47,8 @@ and DNS. See [Open questions](#open-questions).
 
 ## Object model
 
-Names below are the contract's. An implementation follows its platform's
-conventions for naming, asynchronous calls, events and errors, but keeps the
-meaning each object has here.
+Names below are the contract's. The SDK may spell them to suit its API, but
+keeps the meaning each object has here.
 
 | Object | What it is |
 |--------|------------|
@@ -93,7 +91,7 @@ Counters MUST NOT reset while the client exists.
 
 ### Errors
 
-An SDK MUST let the caller tell these kinds apart, in whatever form is
+The SDK MUST let the caller tell these kinds apart, in whatever form is
 idiomatic:
 
 | Kind | Meaning | Client behavior |
@@ -127,8 +125,8 @@ optionally a backoff policy and a logger. Creating it MUST fail with
 | `revoked` | The credential stays refused | Yes |
 | `replaced` | Another session took over | Yes |
 
-The state names are part of the contract: an SDK that exposes states as
-strings MUST use them, and one that uses an enum MUST map to them one to one.
+The state names are part of the contract. The SDK MUST expose states with
+these names, or map to them one to one.
 
 A client starts in `down`. It returns to `down` when the caller stops it. A
 terminal state stays after the client stops.
@@ -171,7 +169,7 @@ No other failure ends the run. Each attempt:
 
 ### Events
 
-An SDK MUST deliver events in order and MUST NOT let a slow reader hold up
+The SDK MUST deliver events in order and MUST NOT let a slow reader hold up
 the client. When a reader falls behind, the SDK drops the **oldest** pending
 events, never the newest: a reader may miss intermediate states but always
 sees the latest.
@@ -210,7 +208,7 @@ rotated credential from the one that was just refused.
 ### Sources
 
 A credential source is asked for a credential on every attempt, so it can
-pick up a rotated one. Every SDK MUST offer:
+pick up a rotated one. The SDK MUST offer:
 
 | Source | Behavior |
 |--------|----------|
@@ -237,7 +235,7 @@ ignores the rest:
 Text that is not a JSON object is a bare credential. The `vpc` field lets an
 application take the VPC from the grant.
 
-An SDK MUST NOT log a credential, a grant, or an authorization header.
+The SDK MUST NOT log a credential, a grant, or an authorization header.
 
 ## MASQUE
 
@@ -261,7 +259,7 @@ CONNECT, with DATAGRAM capsules).
 | `transport` | `auto` (the default) tries HTTP/3 and falls back to HTTP/2; `h3` or `h2` use one transport only |
 | `h3Retry` | How long a tunnel on HTTP/2 waits before trying to move back to HTTP/3, or off |
 
-An SDK MAY offer a way to skip certificate verification for testing. It
+The SDK MAY offer a way to skip certificate verification for testing. It
 SHOULD make that hard to enable by accident.
 
 The client uses TLS 1.3 or later and verifies the provider's certificate.
@@ -356,8 +354,7 @@ With `transport` set to `auto`:
 
 ## Devices
 
-A device carries whole IPv6 packets. An SDK supports one or more of these
-modes and documents which:
+A device carries whole IPv6 packets. The SDK supports these modes:
 
 | Mode | Where the packets are | Typical use |
 |------|------------------------|-------------|
@@ -374,7 +371,7 @@ For every mode:
 
 ## Applying the network
 
-An SDK MAY offer to apply a network to an interface. When it does, it sets
+The SDK MAY offer to apply a network to an interface. When it does, it sets
 the MTU, assigns the address, brings the interface up and routes each of the
 network's routes through it. Applying a new network removes what an earlier
 one added and the new one doesn't have. On a platform it doesn't support, it
@@ -385,14 +382,13 @@ host by itself.
 
 ## Logging
 
-An SDK SHOULD log through its platform's usual logging interface and let the
-caller supply a logger. An SDK MUST NOT log credentials, grants or
-authorization headers, at any level.
+The SDK SHOULD let the caller supply a logger. The SDK MUST NOT log
+credentials, grants or authorization headers, at any level.
 
 ## Conformance
 
-An SDK conforms when it passes every scenario of each part it claims. The
-scenarios run against a test provider that can:
+The SDK conforms when it passes every scenario. The scenarios run against a
+test provider that can:
 
 - accept a configured token and VPC, and refuse others;
 - assign a configured prefix and advertise configured routes;
@@ -482,19 +478,19 @@ scenarios run against a test provider that can:
 These need a decision before the contract reaches version 1:
 
 1. **Replaced sessions.** The provider can't yet say why it ended a session,
-   so a replaced session looks like a dropped one and reconnects. SDKs can
+   so a replaced session looks like a dropped one and reconnects. The SDK can
    report `Replaced` only once the provider signals it.
-2. **Connection profile.** Every SDK will want one call that takes a token,
+2. **Connection profile.** The SDK will want one call that takes a token,
    fetches the tunnel configuration from Datum's API, and connects. The API
    doesn't exist yet.
-3. **Userspace mode.** Server-side SDKs usually can't create a virtual
+3. **Userspace mode.** Server applications usually can't create a virtual
    interface. Reaching the gVPC through sockets inside the SDK needs its own
    part of the contract.
 4. **Network updates.** RFC 9484 lets the provider assign addresses and
    advertise routes again during a session. Whether the client reports an
    updated network is open.
-5. **Contract versioning.** How an SDK reports the contract version it meets,
-   and how the test provider rejects an SDK it doesn't support.
+5. **Contract versioning.** How the SDK reports the contract version it meets,
+   and how the provider rejects an SDK release it doesn't support.
 6. **Destination filter.** Whether the client drops packets to destinations
    outside the advertised routes, and counts them as `dropped`, or sends them
    for the provider to drop. Either way, both transports behave the same.

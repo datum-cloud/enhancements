@@ -60,20 +60,19 @@ the same access:
 Each of these needs a library it can embed, not a separate program to
 install.
 
-Without one definition of that library, each implementation would decide for
-itself when to reconnect, how to refresh a credential and when to give up.
-The result would be clients that fail differently on the same network, and a
-support burden that grows with every implementation.
+That library has to behave predictably: when it reconnects, how it refreshes
+a credential and when it gives up. Applications built on it, and the people
+who support them, depend on that behavior being written down and tested.
 
 ### Goals
 
 - Applications can embed gVPC connectivity, whether they run on a phone, a
   desktop, a server or a device.
-- Every implementation of the SDK behaves the same way: the same states and
-  events, the same reconnect and backoff rules, and the same handling of
-  refused, rotated and revoked credentials.
-- The contract is the single source of truth. An implementation proves it
-  conforms by passing the shared conformance suite before each release.
+- The SDK's behavior is defined in one place: its states and events, its
+  reconnect and backoff rules, and its handling of refused, rotated and
+  revoked credentials.
+- The contract is the single source of truth. The SDK proves it conforms by
+  passing the conformance suite before each release.
 - The SDK works inside the VPN frameworks of mobile operating systems.
 - Server applications can reach the gVPC without elevated privileges or a
   virtual network interface.
@@ -81,9 +80,7 @@ support burden that grows with every implementation.
 ### Non-Goals
 
 - Tunnel protocols other than MASQUE CONNECT-IP.
-- Which languages and platforms the SDK is implemented for, and how each
-  implementation is built, packaged and published. Those are decided per
-  implementation, within this contract.
+- How the SDK is built, packaged and published.
 - A connection profile fetched from Datum's API. The SDK takes an endpoint, a
   VPC and a credential. A profile API belongs to the Connections service and
   would be added to the SDK through the contract.
@@ -96,16 +93,13 @@ support burden that grows with every implementation.
 
 ## Proposal
 
-The SDK presents the same objects in every implementation, described in the
+The SDK presents these objects, described in the
 [contract](contract.md#object-model):
 
 - a **client** that keeps one tunnel to the gVPC up;
 - a **credential source** the client asks for a credential on every attempt;
 - a **device** where packets come from and go to;
 - the **events**, **network** and **counters** the application reads.
-
-An implementation follows its platform's conventions for naming, asynchronous
-calls and errors, but keeps the meaning the contract gives each object.
 
 ### User Stories (Optional)
 
@@ -129,9 +123,7 @@ SDK picks up the new one on the next attempt without a restart.
 #### A device maker ships an agent
 
 The agent runs the client in the background, receives state changes as they
-happen, and stops the client at shutdown. It behaves exactly as every other
-use of the SDK does, because every implementation passes the same conformance
-suite.
+happen, and stops the client at shutdown.
 
 #### A desktop application keeps its users connected
 
@@ -153,26 +145,24 @@ reads the counters to show throughput.
 
 | Risk | Mitigation |
 |------|------------|
-| Implementations drift apart | Every implementation passes the same conformance suite before every release, and a contract change lands together with the scenarios that test it |
-| An implementation passes the suite but misbehaves on real networks | Test each implementation against a real provider, not only the test provider, before its first release |
-| A bug in handling network data is exploitable, since the client parses data from the provider | Implementations treat all provider data as untrusted, and each gets a security review before beta |
+| The SDK drifts from the contract | The SDK passes the conformance suite before every release, and a contract change lands together with the scenarios that test it |
+| The SDK passes the suite but misbehaves on real networks | Test the SDK against a real provider, not only the test provider, before its first release |
+| A bug in handling network data is exploitable, since the client parses data from the provider | The SDK treats all provider data as untrusted, and gets a security review before beta |
 | Credentials leak through logs or crash reports | The contract forbids logging credentials, grants or authorization headers at any level |
 | Mobile platforms reject the SDK (memory limits, background rules, store review) | Prove the SDK inside each platform's VPN extension limits early, with a sample app |
 
-Security review covers how an implementation handles provider data and
-credentials. UX review covers each implementation's public API against its
-platform's conventions.
+Security review covers how the SDK handles provider data and credentials. UX
+review covers the SDK's public API.
 
 ## Design Details
 
 ### The contract
 
 The [SDK contract](contract.md) is the single, normative definition of the
-SDK's behavior. Implementations follow the contract, never the other way
-around: when an implementation and the contract disagree, the implementation
-is wrong and changes. A change in behavior starts as a change to the contract
-and its scenarios, and every implementation then adopts it. The contract
-covers:
+SDK's behavior. The SDK follows the contract, never the other way around:
+when the SDK and the contract disagree, the SDK is wrong and changes. A change
+in behavior starts as a change to the contract and its scenarios, and the SDK
+then adopts it. The contract covers:
 
 - the object model, error kinds, and the exact state names: `connecting`,
   `up`, `fallback`, `down`, `revoked`, `replaced`;
@@ -184,10 +174,10 @@ covers:
   the assigned network is built, packet rules, and HTTP/2 fallback with the
   move back to HTTP/3;
 - device modes, applying the network to the host, and logging rules;
-- the conformance scenarios every implementation must pass.
+- the conformance scenarios the SDK must pass.
 
 Points that still need a decision are recorded as open questions in the
-contract, and no implementation settles them on its own.
+contract.
 
 ### The SDK's parts
 
@@ -226,27 +216,24 @@ an interface is an optional step the application asks for.
 | Packet I/O | The application hands packets in and takes packets out | Mobile VPN extensions, embedding |
 | Userspace | A network stack inside the SDK, reached through the SDK | Applications without privileges |
 
-An implementation states which modes it supports. The userspace mode is not
-yet defined in the contract; it is an open question there.
+The userspace mode is not yet defined in the contract. It is an open question
+there.
 
 ### Conformance suite
 
 The suite is a test provider plus the contract's scenarios. The provider
 speaks real CONNECT-IP over HTTP/3 and HTTP/2, and a test can change its
-behavior between steps: refuse HTTP/3, rotate its token, end a session. Every
-implementation is checked against the same provider, so all of them are held
-to the same behavior.
+behavior between steps: refuse HTTP/3, rotate its token, end a session.
 
 The contract lists 54 scenarios, grouped as Core, Credentials, MASQUE and
-Devices. A release of any implementation requires a passing run against the
-contract version it claims.
+Devices. A release of the SDK requires a passing run against the contract
+version it claims.
 
 ### Versioning
 
-- The contract carries a version. A change that existing implementations
-  would fail is a new major version.
-- Every implementation states the contract version it meets, readable at run
-  time.
+- The contract carries a version. A change that an existing SDK release would
+  fail is a new major version.
+- The SDK states the contract version it meets, readable at run time.
 
 ## Production Readiness Review Questionnaire
 
@@ -316,10 +303,9 @@ No.
 #### How can an operator determine if the feature is in use by workloads?
 
 <<[UNRESOLVED client identification ]>>
-The provider cannot tell which implementation or version a client runs.
-Should every implementation identify itself, its version and its contract
-version when it connects, so the provider can count sessions per
-implementation?
+The provider cannot tell which SDK version a client runs. Should the SDK send
+its version and its contract version when it connects, so the provider can
+count sessions per version?
 <<[/UNRESOLVED]>>
 
 #### How can someone using this feature know that it is working for their instance?
@@ -340,13 +326,13 @@ reconnect once HTTP/3 becomes available.
 #### What are the SLIs (Service Level Indicators) an operator can use to determine the health of the service?
 
 - [x] Other
-  - Details: the provider's session metrics, split by implementation and
-    version once clients identify themselves.
+  - Details: the provider's session metrics, split by SDK version once
+    clients identify themselves.
 
 #### Are there any missing metrics that would be useful to have to improve observability of this feature?
 
-Sessions, refusals and fallbacks per implementation and version, which need
-the client identification above.
+Sessions, refusals and fallbacks per SDK version, which need the client
+identification above.
 
 ### Dependencies
 
@@ -418,8 +404,8 @@ It doesn't depend on it. Clients connect to the MASQUE provider directly.
 
 #### What steps should be taken if SLOs are not being met to determine the problem?
 
-Compare session failures by implementation and version, once clients
-identify themselves, to tell a client bug from a provider problem.
+Compare session failures by SDK version, once clients identify themselves, to
+tell a client bug from a provider problem.
 
 ## Implementation History
 
@@ -429,27 +415,21 @@ identify themselves, to tell a client bug from a provider problem.
 ## Drawbacks
 
 - **Every behavior change goes through the contract.** Changing how the SDK
-  behaves means changing the contract and its scenarios first, then every
-  implementation. That is slower than changing one implementation alone.
+  behaves means changing the contract and its scenarios first, then the SDK.
+  That is slower than changing the code alone.
 - **The test provider must track the real one.** The conformance suite is
   only as good as its provider's match with the production provider, and
   keeping them in step is ongoing work.
-- **Existing implementations must change.** Where an implementation written
-  before the contract differs from it, the implementation changes, which can
-  break applications that relied on the old behavior.
 
 ## Alternatives
 
-- **No shared contract.** Each implementation documents its own behavior. It
-  is cheaper at first, but implementations drift, and applications on the
-  same network fail in different ways.
 - **A separate agent instead of an embedded library.** Datum ships a program
   that applications drive. It suits desktops and servers, but not mobile
   apps, whose VPN extension must contain the code, nor applications that
   need a library rather than a second process.
-- **The contract as prose only, without a conformance suite.** Implementers
-  read the contract and test against it themselves. Without shared scenarios
-  and a shared test provider, nobody can show that two implementations agree.
+- **The contract as prose only, without a conformance suite.** The contract
+  is written down but not tested. Without scenarios and a test provider,
+  nothing shows that a release of the SDK still meets it.
 
 [rfc9484]: https://datatracker.ietf.org/doc/rfc9484/
 [issue-883]: https://github.com/datum-cloud/enhancements/issues/883
