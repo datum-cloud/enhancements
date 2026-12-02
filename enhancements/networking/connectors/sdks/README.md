@@ -461,14 +461,8 @@ every 10 seconds.
 #### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
 On the provider, a reconnect storm after an outage. The contract's
-exponential backoff, up to 30 seconds, applies to every SDK and spreads
-reconnects out.
-
-<<[UNRESOLVED backoff jitter ]>>
-The contract's backoff has no jitter, so clients that lose the provider at
-the same moment retry in step. Add jitter to the contract before many
-clients exist?
-<<[/UNRESOLVED]>>
+exponential backoff, up to 30 seconds, applies to every SDK and limits how
+often each client retries.
 
 ### Troubleshooting
 
