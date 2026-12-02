@@ -38,14 +38,12 @@ Galactic VPC (gVPC) and reach its workloads over private addresses, through a
 MASQUE CONNECT-IP ([RFC 9484][rfc9484]) tunnel.
 
 This enhancement defines the Datum Connect SDK: the library an application
-embeds to join a gVPC. It defines what the SDK does, not how any one
-implementation of it is built.
+embeds to join a gVPC.
 
 A written [SDK contract](contract.md) is the single source of truth for the
 SDK's behavior: its states and events, how it reconnects, how it handles
 credentials, how it behaves on the wire, and how it exchanges packets with the
-host. Every implementation conforms to the contract and proves it by passing
-a shared conformance suite.
+host. A conformance suite checks the SDK against the contract.
 
 ## Motivation
 
