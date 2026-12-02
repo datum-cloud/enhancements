@@ -2,11 +2,12 @@
 
 **Status:** draft, contract version 0.1.
 
-This document defines what every Datum Connect SDK does, whatever its
-language: the objects it exposes, the client's states and how it moves between
-them, how it handles credentials, and how it behaves on the wire. It describes
-behavior, not how an SDK achieves it. Every SDK conforms to this contract and
-proves it with the scenarios in [Conformance](#conformance).
+This document defines what the Datum Connect SDK does, in every
+implementation: the objects it exposes, the client's states and how it moves
+between them, how it handles credentials, and how it behaves on the wire. It
+describes behavior, not how an implementation achieves it. Every
+implementation conforms to this contract and proves it with the scenarios in
+[Conformance](#conformance).
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 [RFC 2119](https://datatracker.ietf.org/doc/html/rfc2119).
@@ -21,7 +22,6 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 - [Devices](#devices)
 - [Applying the network](#applying-the-network)
 - [Logging](#logging)
-- [Language mapping](#language-mapping)
 - [Conformance](#conformance)
 - [Open questions](#open-questions)
 
@@ -48,9 +48,9 @@ and DNS. See [Open questions](#open-questions).
 
 ## Object model
 
-Names below are the contract's. An SDK uses its language's conventions for
-case and form (`network_changed`, `networkChanged`, `NetworkChanged`), but
-keeps the meaning.
+Names below are the contract's. An implementation follows its platform's
+conventions for naming, asynchronous calls, events and errors, but keeps the
+meaning each object has here.
 
 | Object | What it is |
 |--------|------------|
@@ -362,8 +362,8 @@ modes and documents which:
 | Mode | Where the packets are | Typical use |
 |------|------------------------|-------------|
 | TUN | A virtual network interface the SDK creates | Desktop and server agents |
-| File descriptor | A virtual interface an OS VPN framework hands over | Android, Linux |
-| Packet I/O | The application hands packets in and takes packets out | iOS VPN extensions, embedding |
+| File descriptor | A virtual interface an OS VPN framework hands over | Mobile and desktop VPN frameworks |
+| Packet I/O | The application hands packets in and takes packets out | Mobile VPN extensions, embedding |
 
 For every mode:
 
@@ -385,24 +385,9 @@ host by itself.
 
 ## Logging
 
-An SDK SHOULD log through its language's usual logging interface and let the
+An SDK SHOULD log through its platform's usual logging interface and let the
 caller supply a logger. An SDK MUST NOT log credentials, grants or
 authorization headers, at any level.
-
-## Language mapping
-
-Each SDK follows its language's conventions for running, stopping, events and
-errors. This table is a guide, not part of conformance:
-
-| Language | Running and stopping | Events | Errors |
-|----------|----------------------|--------|--------|
-| Go | Blocking call, stopped by a context | Channel | Error values |
-| Rust | Async call, stopped by cancellation | Async stream | Error enum |
-| C | Blocking call on a caller's thread, stopped by a stop call | Callback | Error codes and messages |
-| Python | Async call, stopped by cancelling the task | Async iterator or callback | Exceptions |
-| Node.js | Promise, stopped by an abort signal | Event emitter or async iterator | Errors with codes |
-| Java and Kotlin | Blocking call or coroutine, stopped by closing | Listener or flow | Exceptions |
-| Swift | Async call, stopped by cancelling the task | Async stream | Error enum |
 
 ## Conformance
 
