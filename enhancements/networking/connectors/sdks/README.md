@@ -33,7 +33,6 @@ latest-milestone: "v0.x"
 - [Implementation History](#implementation-history)
 - [Drawbacks](#drawbacks)
 - [Alternatives](#alternatives)
-- [Infrastructure Needed (Optional)](#infrastructure-needed-optional)
 
 ## Summary
 
@@ -533,16 +532,6 @@ themselves, to tell a client bug from a provider problem.
   thin client that drives it. It works for desktop and server applications,
   but not for mobile, where the VPN extension must contain the code, nor for
   applications that need a library rather than a second process.
-
-## Infrastructure Needed (Optional)
-
-- A repository for the Rust core and its bindings.
-- Publishing accounts for crates.io, PyPI, npm and Maven Central, and a Swift
-  package location.
-- CI runners for macOS (iOS builds and tests) and Windows, alongside Linux.
-- Code signing for macOS and Windows binaries.
-- A staging MASQUE provider that SDK CI can reach, alongside the local
-  conformance provider.
 
 [connect-go]: https://github.com/datum-cloud/connect-go
 [rfc9484]: https://datatracker.ietf.org/doc/rfc9484/
