@@ -92,9 +92,7 @@ support burden that grows with every language.
 
 ### Non-Goals
 
-- New tunnel protocols. WireGuard and IPsec drivers are planned for
-  connect-go and would reach the other SDKs through the same core, but are
-  not part of this enhancement.
+- Tunnel protocols other than MASQUE CONNECT-IP.
 - A connection profile fetched from Datum's API. The SDKs take an endpoint, a
   VPC and a credential, as connect-go does today. A profile API belongs to the
   Connections service and would be added to every SDK through the contract.
@@ -298,8 +296,7 @@ same JavaScript API?
 
 connect-go supports TUN and file descriptor devices today. Packet I/O and
 userspace modes are new work in both cores. The userspace mode needs a
-network stack, such as the gVisor stack that wireguard-go uses in Go and
-smoltcp in Rust.
+network stack, such as gVisor's netstack in Go and smoltcp in Rust.
 
 <<[UNRESOLVED userspace socket API ]>>
 The shape of the userspace socket API in each language: native socket types
@@ -545,7 +542,7 @@ themselves, to tell a client bug from a provider problem.
 
 - **One Go core everywhere.** Build connect-go as a C library for C, Python,
   Java and Node.js, and with gomobile for iOS and Android. It is the cheapest
-  start and is proven on mobile by WireGuard's apps. It was not chosen
+  start. It was not chosen
   because each language needs hand-written glue around a runtime made for
   standalone programs: Go's runtime threads and signal handlers enter the
   host process, an application that calls `fork()` after loading it is

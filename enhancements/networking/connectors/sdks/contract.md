@@ -39,14 +39,15 @@ The contract has three parts, each of which an SDK claims separately:
 | Part | What it covers | Required |
 |------|----------------|----------|
 | Core | The client, its states and events, reconnects, credentials | Every SDK |
-| MASQUE | The CONNECT-IP driver over HTTP/3 and HTTP/2 | Every SDK, until another protocol exists |
+| MASQUE | The CONNECT-IP driver over HTTP/3 and HTTP/2 | Every SDK |
 | Device modes | TUN, file descriptor and packet I/O devices | Each SDK lists the modes it supports |
 
 Network configuration of the host ([Applying the network](#applying-the-network))
 is optional and platform-specific.
 
-Out of scope for this version: WireGuard and IPsec drivers, a connection
-profile fetched from Datum's API, a userspace network stack, IPv4, and DNS.
+Out of scope for this version: tunnel protocols other than MASQUE, a
+connection profile fetched from Datum's API, a userspace network stack, IPv4,
+and DNS.
 See [Open questions](#open-questions).
 
 ## Object model
@@ -59,7 +60,7 @@ keeps the meaning.
 |--------|------------|
 | **Client** | Keeps one tunnel up through one driver. Owns the state machine, reconnects and credential refetches. |
 | **Driver** | Runs one protocol's tunnel once: connects, reports the network, forwards packets until the tunnel ends. The MASQUE driver is the only one today. An SDK MAY keep drivers internal. |
-| **Credential** | What a driver authenticates with. One of: bearer token, key pair, certificate. |
+| **Credential** | What a driver authenticates with: a bearer token, for MASQUE. |
 | **Credential source** | Supplies a credential for every connection attempt. |
 | **Device** | The host side of the tunnel: where packets come from and go to. |
 | **Network** | What the provider assigned: prefix, address, routes, MTU. |
@@ -232,8 +233,6 @@ Wi-Fi to cellular:
 | Type | Used by | Equality |
 |------|---------|----------|
 | Bearer token | MASQUE | Same string |
-| Key pair (Curve25519, private and public, 32 bytes each) | WireGuard, later | Same bytes. The private key is generated on the device and never leaves it |
-| Certificate (X.509 chain and private key) | IPsec, later | Same DER certificate chain |
 
 The set is closed. Equality is what lets the client tell a rotated
 credential from the one that was just refused.
@@ -541,7 +540,7 @@ test provider with the same behavior.
 
 | ID | Scenario | Go reference |
 |----|----------|--------------|
-| CRED-01 | Credential equality per type | `TestCredentialEquality` |
+| CRED-01 | Two credentials are equal only when their tokens match | `TestCredentialEquality` |
 | CRED-02 | A file source trims whitespace and picks up a rotated file | `TestFileTrimsAndPicksUpRotation` |
 | CRED-03 | An empty file or variable is an error | `TestEmptyIsAnError` |
 | CRED-04 | Environment and callback sources | `TestEnv`, `TestFunc` |
@@ -595,7 +594,7 @@ These need a decision before the contract reaches version 1:
 3. **Userspace mode.** Server-side SDKs (Python, Java, Node.js) usually can't
    create a TUN interface. A userspace network stack that offers dial and
    listen through the tunnel needs its own section: which socket API, and
-   which stack (the gVisor stack wireguard-go uses, or smoltcp in Rust).
+   which stack (gVisor's netstack in Go, or smoltcp in Rust).
 4. **Packet I/O shape.** The packet I/O device needs a defined batch size,
    buffer ownership and back-pressure rule, so the iOS and embedding SDKs
    agree.
