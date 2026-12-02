@@ -264,14 +264,6 @@ The contract's [language mapping](contract.md#language-mapping) table lists
 the conventions each binding follows for running, cancelling, events and
 errors.
 
-<<[UNRESOLVED Node.js before the Rust core ]>>
-Node.js users could be served before the Rust core exists by a small Go
-program built from connect-go that a Node.js package starts and drives over
-standard input and output. Packets and the TUN device stay in Go. Is an early
-Node.js SDK worth a stopgap that the native addon later replaces behind the
-same JavaScript API?
-<<[/UNRESOLVED]>>
-
 ### Device modes
 
 | Mode | Where the packets are | Used by |
