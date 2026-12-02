@@ -237,9 +237,8 @@ The core implements the contract's Core, Credentials, MASQUE and Device
 parts, and exposes them through a C interface.
 
 - **QUIC and HTTP/3.** Built on an existing Rust QUIC stack with HTTP/3 and
-  HTTP Datagram support. The candidates are quinn with the h3 crates, and
-  quiche. The choice depends on HTTP Datagram support, mobile build support
-  and maintenance.
+  HTTP Datagram support that builds for every target platform, mobile
+  included.
 - **CONNECT-IP.** The capsule and datagram layer is small, about 160 lines in
   connect-go, and is written in the core rather than taken from a library.
 - **HTTP/2 fallback.** Extended CONNECT over HTTP/2 with DATAGRAM capsules, as
@@ -248,11 +247,6 @@ parts, and exposes them through a C interface.
   host application never has to provide one.
 - **C interface.** Opaque handles, callbacks with user data, integer error
   codes with messages, and a header generated from the Rust code.
-
-<<[UNRESOLVED QUIC stack ]>>
-quinn with h3, or quiche. Decide after a spike that runs the core against the
-connect-go test provider on Linux, macOS, iOS and Android.
-<<[/UNRESOLVED]>>
 
 ### Language bindings
 
