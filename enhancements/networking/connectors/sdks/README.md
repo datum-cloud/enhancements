@@ -231,13 +231,6 @@ Every rule in the contract is taken from connect-go's behavior today. Where
 connect-go itself behaves differently between transports, the contract
 records it as an open question rather than choosing silently.
 
-<<[UNRESOLVED contract home ]>>
-Where should the contract live once this enhancement merges: here, or in
-connect-go next to the reference implementation with this document linking to
-it? Keeping it in connect-go lets a behavior change and its contract change
-land in one pull request.
-<<[/UNRESOLVED]>>
-
 ### The Rust core
 
 The core implements the contract's Core, Credentials, MASQUE and Device
