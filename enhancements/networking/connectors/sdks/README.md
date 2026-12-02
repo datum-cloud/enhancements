@@ -277,12 +277,6 @@ connect-go supports TUN and file descriptor devices today. Packet I/O and
 userspace modes are new work in both cores. The userspace mode needs a
 network stack, such as gVisor's netstack in Go and smoltcp in Rust.
 
-<<[UNRESOLVED userspace socket API ]>>
-The shape of the userspace socket API in each language: native socket types
-where the language allows them (Go `net.Conn`, Java `SocketFactory`, Python
-socket-like objects), or one SDK-specific stream type everywhere.
-<<[/UNRESOLVED]>>
-
 ### Conformance suite
 
 The suite is a test provider plus a list of scenarios. The provider exists
