@@ -44,10 +44,11 @@ This enhancement proposes SDKs for Node.js, Python, Java, C, Rust, iOS and
 Android, so that developers can build gVPC connectivity into their own
 applications, services and devices in the language they already use.
 
-The SDKs share one behavior, defined in a written [SDK contract](contract.md)
-and checked by a shared conformance suite. connect-go stays the Go SDK. A new
-Rust core with a C interface backs the other seven, with bindings for each
-language.
+A written [SDK contract](contract.md) defines how every SDK behaves, and a
+shared conformance suite checks it. The contract is the single source of
+truth: every SDK, connect-go included, conforms to it. connect-go stays the
+Go SDK. A new Rust core with a C interface backs the other seven, with
+bindings for each language.
 
 ## Motivation
 
@@ -67,10 +68,10 @@ Go reaches only some of them well: binding a Go library into Swift, Kotlin,
 Python or C brings its runtime into the host process, and a Rust or C
 developer will not adopt a library that needs one.
 
-Without a shared definition, each SDK would copy connect-go's behavior in its
-own way: when to reconnect, how to refresh a credential, when to give up. The
-result would be clients that fail differently on the same network, and a
-support burden that grows with every language.
+Without a shared definition, each SDK would decide for itself when to
+reconnect, how to refresh a credential and when to give up. The result would
+be clients that fail differently on the same network, and a support burden
+that grows with every language.
 
 ### Goals
 
@@ -81,7 +82,8 @@ support burden that grows with every language.
   reconnect and backoff rules, and the same handling of refused, rotated and
   revoked credentials.
 - An SDK proves it conforms by passing a shared conformance suite before each
-  release.
+  release. connect-go is held to the same contract and suite as every other
+  SDK.
 - Mobile SDKs work inside the iOS and Android VPN frameworks.
 - Server SDKs can reach the gVPC without elevated privileges or a virtual
   network interface.
@@ -91,7 +93,7 @@ support burden that grows with every language.
 
 - Tunnel protocols other than MASQUE CONNECT-IP.
 - A connection profile fetched from Datum's API. The SDKs take an endpoint, a
-  VPC and a credential, as connect-go does today. A profile API belongs to the
+  VPC and a credential. A profile API belongs to the
   Connections service and would be added to every SDK through the contract.
 - Browser support. Browsers cannot open a TUN device or send raw IP packets.
 - Datum's own desktop application and CLI. They use these SDKs, but are
@@ -151,7 +153,8 @@ connection status, and reads the counters to show throughput.
 
 ### Notes/Constraints/Caveats (Optional)
 
-- **connect-go is pre-release.** No version is tagged and its API can change.
+- **connect-go predates the contract.** It is pre-release, with no version
+  tagged. Where it differs from the contract, connect-go changes to match.
 - **The provider carries IPv6 only, one VPC per client.** Every SDK inherits
   these limits from the service, not from its own design.
 - **Virtual interfaces need privileges.** A client that creates a virtual
@@ -168,7 +171,7 @@ connection status, and reads the counters to show throughput.
 | Risk | Mitigation |
 |------|------------|
 | The Go and Rust implementations drift apart | Both must pass the same conformance suite before every release, and a contract change lands with the scenarios that test it |
-| The Rust core behaves differently from connect-go on real networks | Test both cores against a real provider, not only the test provider, before the first Rust-based release |
+| An implementation passes the suite but misbehaves on real networks | Test both implementations against a real provider, not only the test provider, before their first release under the contract |
 | A bug in parsing network data is exploitable, since the client parses data from the network | A memory-safe language for the new core, and a security review before beta |
 | Credentials leak through logs or crash reports | The contract forbids logging credentials, grants or authorization headers at any level |
 | The team takes on a second language and toolchain | Keep the core small, and start with one binding to learn the cost before committing to all seven |
@@ -200,8 +203,11 @@ one interface definition.
 
 ### The contract
 
-The [SDK contract](contract.md) is the normative definition every SDK meets.
-It covers:
+The [SDK contract](contract.md) is the single, normative definition of SDK
+behavior. Implementations follow the contract, never the other way around:
+when an SDK and the contract disagree, the SDK is wrong and changes. A change
+in behavior starts as a change to the contract and its scenarios, and every
+SDK then adopts it. The contract covers:
 
 - the object model, error kinds, and the exact state names: `connecting`,
   `up`, `fallback`, `down`, `revoked`, `replaced`;
@@ -215,9 +221,8 @@ It covers:
 - device modes, applying the network to the host, and logging rules;
 - the conformance scenarios every SDK must pass.
 
-The contract starts from connect-go's behavior today. Where that behavior
-needs a decision before other SDKs copy it, the contract records an open
-question.
+Points that still need a decision are recorded as open questions in the
+contract, and no SDK settles them on its own.
 
 ### The Rust core
 
@@ -250,8 +255,8 @@ the core behaves the same.
 | Packet I/O | The application hands packets in and takes packets out | iOS VPN extensions, embedding |
 | Userspace | A network stack inside the SDK, reached through the SDK | Server SDKs without privileges |
 
-connect-go supports TUN and file descriptor devices today. Packet I/O and
-userspace modes are new work in both cores.
+Packet I/O and userspace modes are new work in connect-go and in the Rust
+core.
 
 ### Conformance suite
 
@@ -412,9 +417,8 @@ No.
 
 #### Will enabling / using this feature result in non-negligible increase of resource usage in any components?
 
-More clients means more provider sessions. The SDKs add no load beyond what
-connect-go clients already create: one session per client, kept alive while
-idle.
+More clients means more provider sessions: one session per client, kept
+alive while idle.
 
 #### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
@@ -449,8 +453,8 @@ themselves, to tell a client bug from a provider problem.
 
 ## Implementation History
 
-- 2026-12-02: SDK contract drafted from connect-go's behavior, and this
-  enhancement opened as `provisional`.
+- 2026-12-02: SDK contract drafted, and this enhancement opened as
+  `provisional`.
 
 ## Drawbacks
 
