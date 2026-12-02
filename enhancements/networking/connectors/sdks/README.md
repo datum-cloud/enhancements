@@ -4,7 +4,7 @@ stage: alpha
 latest-milestone: "v0.x"
 ---
 
-# Datum Connect SDKs
+# Datum Connect SDK
 
 - [Summary](#summary)
 - [Motivation](#motivation)
