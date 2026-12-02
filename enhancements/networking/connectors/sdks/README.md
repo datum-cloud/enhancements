@@ -21,8 +21,7 @@ latest-milestone: "v0.x"
   - [Language bindings](#language-bindings)
   - [Device modes](#device-modes)
   - [Conformance suite](#conformance-suite)
-  - [Packaging and releases](#packaging-and-releases)
-  - [Delivery phases](#delivery-phases)
+  - [Versioning](#versioning)
 - [Production Readiness Review Questionnaire](#production-readiness-review-questionnaire)
   - [Feature Enablement and Rollback](#feature-enablement-and-rollback)
   - [Rollout, Upgrade and Rollback Planning](#rollout-upgrade-and-rollback-planning)
@@ -46,9 +45,9 @@ Android, so that developers can build gVPC connectivity into their own
 applications, services and devices in the language they already use.
 
 The SDKs share one behavior, defined in a written [SDK contract](contract.md)
-and checked by a shared conformance suite. connect-go stays the pure Go SDK
-and the reference implementation. A new Rust core with a C interface backs the
-other seven, with bindings generated for each language.
+and checked by a shared conformance suite. connect-go stays the Go SDK. A new
+Rust core with a C interface backs the other seven, with bindings for each
+language.
 
 ## Motivation
 
@@ -81,13 +80,12 @@ support burden that grows with every language.
 - Every SDK behaves the same way: the same states and events, the same
   reconnect and backoff rules, and the same handling of refused, rotated and
   revoked credentials.
-- An SDK proves it conforms by passing a shared conformance suite, run in its
-  own CI, before each release.
-- Mobile SDKs work inside the platform VPN frameworks: `NEPacketTunnelProvider`
-  on iOS and `VpnService` on Android.
-- Server SDKs can reach the gVPC without root or a TUN interface, through
-  sockets on a userspace network stack.
-- connect-go stays a pure Go library with no cgo.
+- An SDK proves it conforms by passing a shared conformance suite before each
+  release.
+- Mobile SDKs work inside the iOS and Android VPN frameworks.
+- Server SDKs can reach the gVPC without elevated privileges or a virtual
+  network interface.
+- Go developers keep an SDK with no native dependencies.
 
 ### Non-Goals
 
@@ -105,16 +103,14 @@ support burden that grows with every language.
 
 Datum publishes one SDK per language, all built to one written contract:
 
-| SDK | Built on | Package |
-|-----|----------|---------|
-| Go | connect-go, pure Go | Go module |
-| Rust | The Rust core, used directly | crates.io |
-| C | The Rust core's C interface and header | Release archives, and system packages later |
-| Python | Bindings to the Rust core | PyPI wheels |
-| Node.js | Bindings to the Rust core | npm, with prebuilt binaries |
-| Java and Kotlin | Bindings to the Rust core | Maven Central |
-| iOS and macOS | Swift bindings to the Rust core | Swift Package Manager |
-| Android | Kotlin bindings to the Rust core | Maven Central (AAR) |
+| SDK | Built on |
+|-----|----------|
+| Go | connect-go |
+| Rust | The Rust core, used directly |
+| C | The Rust core's C interface |
+| Python, Node.js, Java and Kotlin | Bindings to the Rust core |
+| iOS and macOS | Swift bindings to the Rust core |
+| Android | Kotlin bindings to the Rust core |
 
 Every SDK exposes the same objects, described in the
 [contract](contract.md#object-model): a client that keeps one tunnel up, a
@@ -127,8 +123,8 @@ errors.
 
 #### An iOS developer adds gVPC access to an app
 
-The developer adds the Swift package and a packet tunnel extension to their
-app. In the extension they create a client with the provider's address, the
+The developer adds the SDK and a VPN extension to their app. In the
+extension they create a client with the provider's address, the
 VPC and a credential source that reads the token from the keychain, and hand
 it the extension's packet flow. When the client reports `up`, the extension
 applies the assigned address and routes to the tunnel settings. When the
@@ -137,52 +133,46 @@ client reconnects at once with the same address.
 
 #### A Python service in another cloud calls a database in the gVPC
 
-The service installs the wheel. It cannot create a TUN interface in its
-container, so it uses the userspace mode: the SDK keeps the tunnel up and the
-service opens TCP connections to the database's gVPC address through the
-SDK's socket API. When its token is rotated, the SDK picks up the new one on
-the next attempt without a restart.
+The service cannot create a virtual network interface in its container, so
+it uses the userspace mode: the SDK keeps the tunnel up and the service
+connects to the database's gVPC address through the SDK. When its token is
+rotated, the SDK picks up the new one on the next attempt without a restart.
 
 #### A device maker ships a C agent
 
-The agent links the static library and includes the header. It runs the
-client on its own thread, receives state changes through a callback, and
-stops the client at shutdown. The same behavior and the same conformance
-results apply as for every other SDK.
+The agent embeds the C SDK. It runs the client on its own thread, receives
+state changes through a callback, and stops the client at shutdown. The same
+behavior and the same conformance results apply as for every other SDK.
 
 #### A Node.js application keeps its users connected
 
-An Electron application installs the npm package, which carries prebuilt
-binaries for each platform. It listens for `state` events to show connection
-status, and reads `stats()` to show throughput.
+An Electron application adds the SDK. It listens for state changes to show
+connection status, and reads the counters to show throughput.
 
 ### Notes/Constraints/Caveats (Optional)
 
 - **connect-go is pre-release.** No version is tagged and its API can change.
-  The contract is at version 0.1 and changes with it until connect-go reaches
-  v1.
 - **The provider carries IPv6 only, one VPC per client.** Every SDK inherits
   these limits from the service, not from its own design.
-- **TUN interfaces need privileges.** On Linux a client that creates a TUN
-  interface needs `CAP_NET_ADMIN`. Server SDKs that cannot get it need the
-  userspace mode, which is new work in both cores.
-- **iOS gives no file descriptor.** The packet tunnel extension hands over a
-  packet flow object, so the core needs a packet I/O device mode alongside TUN
-  and file descriptor devices.
-- **Node.js has no usable QUIC.** Node's built-in `node:quic` module is
-  experimental and is not compiled into official Node.js builds, including
-  the v28 nightlies, so a pure JavaScript client could not use HTTP/3.
+- **Virtual interfaces need privileges.** A client that creates a virtual
+  network interface needs elevated privileges. Server SDKs that cannot get
+  them need the userspace mode, which is new work in both cores.
+- **iOS hands over packets, not an interface.** The iOS VPN framework gives
+  the extension a packet flow rather than an interface, so the core needs a
+  packet I/O device mode.
+- **Node.js has no stable QUIC.** Node.js has no stable built-in QUIC
+  support, so a pure JavaScript client could not use HTTP/3.
 
 ### Risks and Mitigations
 
 | Risk | Mitigation |
 |------|------------|
 | The Go and Rust implementations drift apart | Both must pass the same conformance suite before every release, and a contract change lands with the scenarios that test it |
-| The Rust core's QUIC or CONNECT-IP stack behaves differently from connect-go's on real networks | Run both cores against the staging provider in CI, and soak the Rust core behind connect-go before the first Rust-based release |
-| A bug in packet or capsule parsing is exploitable, since the client parses data from the network | Rust for the new core, fuzzing of the capsule and packet parsers in both cores, and a security review before beta |
-| Credentials leak through logs or crash reports | The contract forbids logging credentials, grants or authorization headers at any level, and the conformance suite checks the logs it captures |
-| The team takes on a second language and toolchain | Keep the core small, generate bindings rather than writing them, and start with one binding to learn the cost before committing to all seven |
-| Mobile platforms reject the SDK (memory limits, background rules, store review) | Measure memory inside the iOS extension's limit early, and ship a sample app per platform that passes store review |
+| The Rust core behaves differently from connect-go on real networks | Test both cores against a real provider, not only the test provider, before the first Rust-based release |
+| A bug in parsing network data is exploitable, since the client parses data from the network | A memory-safe language for the new core, and a security review before beta |
+| Credentials leak through logs or crash reports | The contract forbids logging credentials, grants or authorization headers at any level |
+| The team takes on a second language and toolchain | Keep the core small, and start with one binding to learn the cost before committing to all seven |
+| Mobile platforms reject the SDK (memory limits, background rules, store review) | Prove the SDK inside each platform's VPN extension limits early, with a sample app per platform |
 
 Security review covers the core's parsers and its credential handling. UX
 review covers each SDK's public API against its language's conventions.
@@ -199,14 +189,14 @@ review covers each SDK's public API against its language's conventions.
                  Go SDK        Rust      C     Python  Node.js   Java   iOS, Android
 ```
 
-connect-go keeps serving Go users directly. Go developers avoid cgo, and
-connect-go shares its language and tooling with the Galactic data plane it
-connects to.
+connect-go keeps serving Go users directly. Go developers get a library with
+no native dependencies, and connect-go shares its language with the Galactic
+data plane it connects to.
 
-The other seven SDKs share one Rust core. A core in Rust has no runtime or
-garbage collector to bring into the host process, links into C and Rust
-programs as a native library, and generates bindings for Swift, Kotlin,
-Python and Node.js from one interface definition.
+The other seven SDKs share one Rust core. A core in Rust brings no runtime or
+garbage collector into the host process, links into C and Rust programs as a
+native library, and can be bound into Swift, Kotlin, Python and Node.js from
+one interface definition.
 
 ### The contract
 
@@ -219,101 +209,69 @@ It covers:
   refused credential once before giving up, network changes, and how events
   reach a slow reader;
 - credential types, credential sources, and the grant format;
-- the MASQUE driver on the wire: the request, how refusals map to errors, how
+- the MASQUE tunnel on the wire: the request, how refusals map to errors, how
   the assigned network is built, packet rules, and HTTP/2 fallback with the
   move back to HTTP/3;
 - device modes, applying the network to the host, and logging rules;
-- the conformance scenarios, each mapped to the connect-go tests that already
-  prove the reference meets it.
+- the conformance scenarios every SDK must pass.
 
-Every rule in the contract is taken from connect-go's behavior today. Where
-connect-go itself behaves differently between transports, the contract
-records it as an open question rather than choosing silently.
+The contract starts from connect-go's behavior today. Where that behavior
+needs a decision before other SDKs copy it, the contract records an open
+question.
 
 ### The Rust core
 
-The core implements the contract's Core, Credentials, MASQUE and Device
-parts, and exposes them through a C interface.
+The core implements every part of the contract once, for the seven SDKs
+built on it:
 
-- **QUIC and HTTP/3.** Built on an existing Rust QUIC stack with HTTP/3 and
-  HTTP Datagram support that builds for every target platform, mobile
-  included.
-- **CONNECT-IP.** The capsule and datagram layer is small, about 160 lines in
-  connect-go, and is written in the core rather than taken from a library.
-- **HTTP/2 fallback.** Extended CONNECT over HTTP/2 with DATAGRAM capsules, as
-  connect-go does.
-- **Async runtime.** The core runs its own runtime on its own threads, so a
-  host application never has to provide one.
-- **C interface.** Opaque handles, callbacks with user data, integer error
-  codes with messages, and a header generated from the Rust code.
+- the client's states, reconnects and credential handling;
+- the MASQUE tunnel over HTTP/3, with the fallback to HTTP/2 and the move
+  back;
+- the device modes.
+
+It needs nothing from the host application, such as a runtime or an event
+loop, and exposes one stable C interface that every binding wraps.
 
 ### Language bindings
 
-| Language | How | Notes |
-|----------|-----|-------|
-| Rust | Native crate | The core's own API |
-| C | Generated header, static and shared library | Callbacks run on core threads, so the header documents threading |
-| Python | Generated bindings | Wheels for Linux, macOS and Windows; an asyncio API |
-| Node.js | Native addon | Prebuilt per platform; `EventEmitter` and promises |
-| Java and Kotlin | Generated Kotlin bindings, usable from Java | Same artifact serves the JVM and Android |
-| iOS and macOS | Generated Swift bindings | Packaged as an XCFramework; async/await and `AsyncStream` |
-| Android | Generated Kotlin bindings | AAR; coroutines and `Flow` |
-
-The contract's [language mapping](contract.md#language-mapping) table lists
-the conventions each binding follows for running, cancelling, events and
-errors.
+Each binding wraps the core's C interface and presents it the way its
+language expects: blocking calls or async calls, callbacks, streams or event
+emitters, error codes or exceptions. The contract's
+[language mapping](contract.md#language-mapping) lists the conventions for
+each language. A binding adds no behavior of its own, so every SDK built on
+the core behaves the same.
 
 ### Device modes
 
 | Mode | Where the packets are | Used by |
 |------|------------------------|---------|
-| TUN | A TUN interface the SDK creates by name | Linux, macOS and Windows agents |
-| File descriptor | A TUN descriptor an OS VPN framework hands over | Android `VpnService`, Linux |
-| Packet I/O | Callbacks: the application hands packets in and takes packets out | iOS packet tunnel extensions, embedding |
-| Userspace | A network stack inside the SDK, offering TCP and UDP sockets | Server SDKs without privileges |
+| TUN | A virtual network interface the SDK creates | Desktop and server agents |
+| File descriptor | A virtual interface an OS VPN framework hands over | Android, Linux |
+| Packet I/O | The application hands packets in and takes packets out | iOS VPN extensions, embedding |
+| Userspace | A network stack inside the SDK, reached through the SDK | Server SDKs without privileges |
 
 connect-go supports TUN and file descriptor devices today. Packet I/O and
-userspace modes are new work in both cores. The userspace mode needs a
-network stack, such as gVisor's netstack in Go and smoltcp in Rust.
+userspace modes are new work in both cores.
 
 ### Conformance suite
 
-The suite is a test provider plus a list of scenarios. The provider exists
-today inside connect-go's tests: it speaks real CONNECT-IP over HTTP/3 and
-HTTP/2 on localhost, and can refuse HTTP/3, rotate its token and end
-sessions. This enhancement turns it into a standalone binary with a control
-interface, so a test in any language can start it, change its behavior
-between steps, and read what it admitted.
+The suite is a test provider plus the contract's scenarios. The provider
+speaks real CONNECT-IP over HTTP/3 and HTTP/2, and a test can change its
+behavior between steps: refuse HTTP/3, rotate its token, end a session.
+Tests in any language drive the same provider, so every SDK is checked
+against the same behavior.
 
-Each SDK runs the scenarios in its own CI. The contract lists 56 of them,
-grouped as Core, Credentials, MASQUE and Devices, and connect-go already
-passes all of them through its own tests. A release of any SDK requires a
-passing run against the contract version it claims.
+The contract lists 54 scenarios, grouped as Core, Credentials, MASQUE and
+Devices. A release of any SDK requires a passing run against the contract
+version it claims.
 
-### Packaging and releases
+### Versioning
 
-- Every SDK carries the contract version it implements, readable at run time.
-- The Rust core and its bindings are versioned together. A binding never mixes
-  core versions.
+- Every SDK states the contract version it implements, readable at run time.
 - connect-go and the Rust core version independently, but a release of either
   states the contract version it meets.
-- Native artifacts are built for Linux (x86-64, arm64), macOS (arm64, x86-64),
-  Windows (x86-64), iOS (device and simulator) and Android (arm64, x86-64).
-
-### Delivery phases
-
-1. **Contract and conformance provider.** Agree the contract, settle the open
-   questions that block implementation, and ship the standalone test
-   provider.
-2. **Rust core.** Pass every Core, Credentials and MASQUE scenario, with TUN
-   and file descriptor devices, on Linux and macOS.
-3. **C and Rust SDKs.** Publish the crate and the C library, and run them
-   against the staging provider.
-4. **Mobile SDKs.** Add the packet I/O device; publish the Swift package and
-   the Android AAR with a sample app each.
-5. **Python and Node.js SDKs.** Add the userspace mode to both cores; publish
-   wheels and the npm package.
-6. **Java SDK.** Publish to Maven Central, with the userspace mode.
+- The SDKs built on the Rust core share its version, so they never mix core
+  versions.
 
 ## Production Readiness Review Questionnaire
 
@@ -385,8 +343,8 @@ No.
 
 <<[UNRESOLVED client identification ]>>
 The provider cannot tell which SDK or version a client runs. Should every SDK
-send its name, version and contract version in a request header such as
-`User-Agent`, so the provider can count sessions per SDK?
+identify itself, its version and its contract version when it connects, so
+the provider can count sessions per SDK?
 <<[/UNRESOLVED]>>
 
 #### How can someone using this feature know that it is working for their instance?
@@ -455,8 +413,8 @@ No.
 #### Will enabling / using this feature result in non-negligible increase of resource usage in any components?
 
 More clients means more provider sessions. The SDKs add no load beyond what
-connect-go clients already create: one session per client, with keep-alives
-every 10 seconds.
+connect-go clients already create: one session per client, kept alive while
+idle.
 
 #### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
@@ -501,20 +459,17 @@ themselves, to tell a client bug from a provider problem.
   drift but does not remove the work.
 - **A second language.** The team's services are written in Go. Rust adds a
   toolchain, CI and review load.
-- **Native packaging.** Prebuilt binaries for every platform and language
-  registry are a standing cost in CI time and release work.
+- **Native packaging.** Shipping a native library for every platform and
+  language is a standing cost in build and release work.
 
 ## Alternatives
 
-- **One Go core everywhere.** Build connect-go as a C library for C, Python,
-  Java and Node.js, and with gomobile for iOS and Android. It is the cheapest
-  start. It was not chosen
-  because each language needs hand-written glue around a runtime made for
-  standalone programs: Go's runtime threads and signal handlers enter the
-  host process, an application that calls `fork()` after loading it is
-  unsafe, the iOS extension's memory limit is tighter, and Rust and C
-  developers get a second-class library. It remains the fallback if the team
-  cannot take on Rust.
+- **One Go core everywhere.** Bind connect-go into every other language. It
+  is the cheapest start. It was not chosen because Go's runtime, made for
+  standalone programs, would run inside every host application: each
+  language needs hand-written glue around it, it competes for memory inside
+  mobile VPN extensions, and Rust and C developers get a second-class
+  library. It remains the fallback if the team cannot take on Rust.
 - **A C core.** No runtime and the widest reach, but the client parses
   untrusted data from the network, and new code of that kind in C carries a
   memory-safety risk the team would have to manage indefinitely.
