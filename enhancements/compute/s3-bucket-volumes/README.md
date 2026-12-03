@@ -31,7 +31,7 @@ The user declares an `s3` volume on the instance template and attaches it at an 
 
 ### API Design
 
-This example mounts one release from a third-party bucket. It shows the relevant part of a proposed Workload, not a complete manifest:
+**Mount an external bucket.** Suppose a team already stores its model releases at an S3-compatible provider. It creates a Secret in the workload's namespace with credentials allowed to list the release prefix and read its objects. The workload then names the bucket and chooses where the application sees it. This is a Workload fragment:
 
 ```yaml
 spec:
@@ -40,12 +40,14 @@ spec:
       volumes:
         - name: models
           s3:
-            endpoint: https://objects.example.com
+            endpoint: https://objects.example.com  # Service URL without the bucket name; omit for AWS S3.
             bucketName: inference-assets
             credentialsSecretRef:
-              name: model-reader
-            prefix: releases/v2/
-            readOnly: true
+              name: model-reader  # Secret keys: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY; AWS_SESSION_TOKEN if temporary.
+            prefix: releases/v2/  # Optional directory prefix ending in /; omit to mount the bucket root.
+            readOnly: true        # Default; false is rejected in the initial release.
+            # region: us-east-1       # Set if the provider requires a signing region.
+            # addressingStyle: Path  # Override if required: Path or VirtualHosted.
       runtime:
         sandbox:
           containers:
@@ -58,15 +60,27 @@ spec:
 
 The application opens `/models/weights.bin` to read the object `releases/v2/weights.bin` in `inference-assets`. It does not need the bucket credentials. A VM uses the same named volume and specifies the mount path in its own `volumeAttachments`.
 
-| Field under `s3` | Meaning |
-| --- | --- |
-| `bucketName` | Name of the existing bucket at the provider. |
-| `endpoint` | HTTPS service endpoint, without the bucket name. Omit for AWS S3; specify it for other services, including a future Datum endpoint. |
-| `credentialsSecretRef.name` | Name of an authorized Secret in the workload's namespace containing `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and, for temporary credentials, `AWS_SESSION_TOKEN`. The mount uses the Secret; the application does not receive it. |
-| `prefix` | Optional directory prefix ending in `/`. Omit to mount the bucket root. This changes which keys appear under the mount path; the storage provider still enforces access. |
-| `readOnly` | Defaults to `true`. In the initial release, requesting `false` is rejected rather than silently mounting read-only. |
-| `region`, `addressingStyle` | Optional signing region and choice of `Path` or `VirtualHosted` addressing for endpoints that require them. |
+**Mount a Datum-backed bucket (future).** The user would select an existing Datum bucket and choose **Mount at `/models`** in the console or CLI. With the user's authorization, the integration would supply the endpoint and arrange a scoped credential Secret, including renewal for temporary credentials. The resulting volume would look like this; the container attachment stays exactly as above:
+
+```yaml
+volumes:
+  - name: models
+    s3:
+      endpoint: https://objects.datum.example  # Illustrative; supplied by the integration.
+      bucketName: inference-assets
+      credentialsSecretRef:
+        name: datum-model-reader
+      prefix: releases/v2/
+```
+
+In both cases the bucket remains the source of truth. Selecting a prefix changes the paths visible to the application, not the permissions on the bucket. The provider enforces access. Compute consumes the same mount definition either way; it never has to discover a Datum bucket or call the Datum Storage control plane.
 
 If the runtime does not support bucket mounts, the Secret is unavailable, or the endpoint denies access, the workload should identify the affected volume and why it cannot start. An unavailable bucket must not look like a successfully mounted empty directory.
 
-When Datum Object Storage is available, a user could select a Datum bucket in the console or CLI and choose **Mount at `/models`**. With the user's authorization, that integration would fill in the same S3 fields and arrange credentials, including renewal if needed. The resulting workload would remain usable through the Compute API alone: no Datum-specific source type, bucket lookup, or Storage control-plane call would be required from Compute.
+### Where local NVMe fits
+
+**Repeated reads.** A training job may read the same dataset once per epoch. [Mountpoint for Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mountpoint-usage.html) can keep fetched data on instance storage. In [AWS's vision-training benchmark](https://aws.amazon.com/blogs/machine-learning/applying-data-loading-best-practices-for-ml-training-with-amazon-s3-clients/), local NVMe caching made little difference on the first pass, but later passes could read the dataset from disk. For a Compute user, a read cache would be disposable: replacing the instance might make the next read slower, but would not lose the dataset. The proposed mount does not guarantee local NVMe capacity or a warm cache.
+
+**Saving progress.** Local writes solve a different problem. During [SmolLM3 training](https://huggingface.co/spaces/HuggingFaceTB/smol-training-playbook/blob/7b02d0887a75e28a176c68c4bb76f00b56966e3a/app/src/content/article.mdx#L788), Hugging Face wrote checkpoints to node-local SSDs and uploaded them to S3. The team chose what to save; it did not mirror the entire scratch disk. A filesystem can also perform uploads in the background: [JuiceFS write-back](https://juicefs.com/docs/community/guide/cache/) stages writes locally before sending them to object storage. If the instance and its staging disk are lost before upload completes, the latest local writes can be lost. For a training job, the recovery point is the last checkpoint **fully uploaded**, not the last file written locally.
+
+This proposal is for reading existing bucket data, not for syncing a writable NVMe directory. A workload could use a bucket mount for inputs and separate scratch storage for outputs. A future synced volume would need to tell the user when outputs are safe to recover on another instance; simply setting `readOnly: false` would not define that behavior.
