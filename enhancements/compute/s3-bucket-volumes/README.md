@@ -7,11 +7,15 @@ stage: alpha
 
 ## Summary
 
-We propose letting a Compute workload mount an existing S3-compatible bucket, or a prefix within it, as a read-only directory. An application that expects files at `/models` could read them there without downloading the entire bucket at startup or using an S3 SDK. The initial scope is third-party S3 endpoints. Future Datum Object Storage buckets would use the same API.
+A team has published a model to a bucket. Its inference server knows how to open `/models/weights.bin`, not how to fetch an S3 object. We propose letting the team mount the model release at `/models` on a Compute instance. The server would run unchanged, and the team would keep publishing models to the bucket it already owns.
+
+The first release would support read-only mounts from AWS S3 and other S3-compatible providers. A future Datum bucket would mount the same way. This gives applications a way to **read existing data where it lives**; it does not give them a writable disk that backs itself up to S3.
 
 ## Motivation
 
-Consider a team that publishes model weights to object storage and runs inference on Compute. Its serving software accepts a directory, not a bucket URL. Baking the weights into the image ties data releases to image builds; copying them onto each instance adds a startup step and requires space for a second copy. The team should be able to select a release in its bucket and give the application the directory it already expects.
+Suppose the model team publishes a second release under `releases/v2/`. Nothing in the inference server has changed. Yet if the weights are baked into the container image, shipping the new model means rebuilding that image. If a startup script downloads the weights instead, each new replica must finish its copy before the server can use it. The serving team owns that script and has to distinguish a failed download from a missing model.
+
+A mount separates the choice of **which data to serve** from **which code to run**. The team could deploy the same image with `releases/v2/` mounted at the same path. A replacement instance would use that declaration too, without anyone preparing a disk for it. The same need arises when a batch job reads a published dataset or a web server serves assets that another team maintains.
 
 ### Goals
 
@@ -27,11 +31,17 @@ Consider a team that publishes model weights to object storage and runs inferenc
 
 ## Proposal
 
-The user declares an `s3` volume on the instance template and attaches it at an absolute path in the consuming container or VM. Compute needs a reachable S3 endpoint and authorized credentials; it does not need a `Bucket` or `BucketConnection` resource. Removing the mount or deleting the instance leaves the bucket and its objects untouched.
+For the team shipping the new model, the experience would be:
+
+1. **Choose the input.** Point the workload at the `inference-assets` bucket and its `releases/v2/` prefix. A prefix is the part of an object name that looks like a folder. Omitting it exposes the bucket root. For an external bucket, the team supplies a reference to credentials with read access; it does not import the bucket into Datum.
+2. **Choose where the server reads it.** Attach that volume at `/models`. Compute makes the mount available before the application starts. If the credentials are missing or the provider denies access, the user sees which volume failed and why, rather than a running server with an empty `/models` directory.
+3. **Run and replace instances.** Opening `/models/weights.bin` reads `releases/v2/weights.bin` from the bucket. There is no whole-bucket copy step. New replicas use the same definition. To serve a different release, change the prefix and redeploy; to stop serving, remove the workload. Neither operation modifies the stored releases.
+
+The storage provider still controls access and must be reachable for uncached reads. The mount doesn't grant permissions or inject bucket credentials into the application. Jobs that generate outputs still need a separate writable destination.
 
 ### API Design
 
-**Mount an external bucket.** Suppose a team already stores its model releases at an S3-compatible provider. It creates a Secret in the workload's namespace with credentials allowed to list the release prefix and read its objects. The workload then names the bucket and chooses where the application sees it. This is a Workload fragment:
+**External bucket: bring the connection details.** In this Workload fragment, `models` is the team's name for the volume; `inference-assets` is the actual bucket. The `model-reader` Secret must exist in the workload's namespace and allow listing the release prefix and reading its objects.
 
 ```yaml
 spec:
@@ -58,7 +68,7 @@ spec:
                   mountPath: /models
 ```
 
-The application opens `/models/weights.bin` to read the object `releases/v2/weights.bin` in `inference-assets`. It does not need the bucket credentials. A VM uses the same named volume and specifies the mount path in its own `volumeAttachments`.
+A VM uses the same named volume and specifies the mount path in its own `volumeAttachments`.
 
 **Mount a Datum-backed bucket (future).** The user would select an existing Datum bucket and choose **Mount at `/models`** in the console or CLI. With the user's authorization, the integration would supply the endpoint and arrange a scoped credential Secret, including renewal for temporary credentials. The resulting volume would look like this; the container attachment stays exactly as above:
 
@@ -73,9 +83,7 @@ volumes:
       prefix: releases/v2/
 ```
 
-In both cases the bucket remains the source of truth. Selecting a prefix changes the paths visible to the application, not the permissions on the bucket. The provider enforces access. Compute consumes the same mount definition either way; it never has to discover a Datum bucket or call the Datum Storage control plane.
-
-If the runtime does not support bucket mounts, the Secret is unavailable, or the endpoint denies access, the workload should identify the affected volume and why it cannot start. An unavailable bucket must not look like a successfully mounted empty directory.
+Only the setup differs: the user supplies connection details for an external bucket; the Datum integration would supply them for a native one. Compute would not need a Datum Storage control-plane call in either case. Both paths require a runtime that supports bucket mounts; an unsupported runtime should report that limitation before the application starts.
 
 ### Where local NVMe fits
 
