@@ -39,13 +39,22 @@ retention; the application does not need storage credentials.
 
 ### Developer Experience
 
-- **Datum bucket (future):** Select a bucket in the current project and choose
-  its mount path. For example, select `training-runs`, enter `/checkpoints`,
-  and enable **Allow writes** to save training progress. Optionally select a
-  prefix to isolate one run. Datum supplies the endpoint, configures scoped
-  credentials, and handles renewal. Developers do not create a Secret, look up
-  a region, or manage access keys. A developer without permission to use the
-  bucket cannot grant access by selecting it.
+Consider a team attaching checkpoint storage to an existing trainer. In the
+future Datum workflow, the developer opens the workload, chooses **Add volume →
+Project bucket**, and selects `training-runs`. They enter `/checkpoints` and
+enable **Allow writes**. Before applying, they see what will happen: “New files
+under `/checkpoints` will be saved to `training-runs`.” If they select the
+optional prefix `runs/run-17/`, the preview shows that `/checkpoints/step-120.bin`
+will become `runs/run-17/step-120.bin`. Nothing is copied, provisioned, or
+deleted when the developer makes that selection. These labels illustrate the
+workflow rather than prescribe final Portal copy.
+
+- **Datum manages the connection for project buckets.** Datum supplies the
+  endpoint, configures scoped credentials, and handles renewal. Developers do
+  not create a Secret, look up a region, or manage access keys. Being able to
+  select a bucket does not authorize a workload to write to it. If read access
+  is granted but write access is not, the user must obtain that grant or choose
+  a read-only mount; Compute must not silently change the requested mode.
 - **External S3 bucket (initial release):** Choose the same path and access mode,
   then provide the bucket name, provider endpoint (if not AWS), and a credential
   Secret. No Datum Object Storage account is required.
@@ -70,6 +79,14 @@ it does not need to locate the worker or copy its disk.
 If a required mount cannot be established, the workload should identify the volume and the reason instead of starting with an empty directory. Removing a workload removes its mounts; it does not remove the input data or completed outputs. The bucket's own lifecycle and retention rules still apply.
 
 ### API Design
+
+Each volume has two names with different purposes: `name` identifies the volume
+inside the workload and `bucketName` identifies the bucket at the provider.
+Changing `mountPath` changes where the application looks, not where objects
+live. Changing `prefix` selects a different set of keys; it does not rename or
+migrate objects. For example, deploying a new run with `runs/run-18/` leaves
+`runs/run-17/` intact. Use the old prefix to resume run 17, or a new one to
+start an independent run.
 
 **External S3: protect inputs and save outputs.** In this proposed Workload fragment, the two volumes use different credentials and permissions at the same provider. A VM uses the same volume definitions and attaches them at its own guest paths.
 
@@ -111,6 +128,43 @@ configuration from the developer's bucket selection. The connection fields in
 the external example are not a second form for Datum users to fill out. Both
 workflows use the same Compute volume API, and external mounts do not depend
 on the Datum Storage control plane.
+
+### Sharing a bucket across instances
+
+Scaling a workload adds readers or writers to the **same** bucket and prefix;
+it does not create a private copy per replica. Ten inference replicas can read
+the same released model. Ten export workers can publish ten different files.
+Give each job or attempt its own output name rather than having every replica
+open `latest.mp4`. If two writers race to create the same key, at most one may
+succeed; the other must receive an error without changing the winning object.
+A provider that cannot enforce create-only publication must not be offered as
+writable under this contract. It can still qualify for read-only mounts.
+
+For a handoff between workloads, publish the exact key of the finished file
+after close succeeds. A successful upload is not a notification to other
+instances, and a cached directory listing is not a completion signal. For
+inputs that change between releases, use versioned keys or prefixes rather
+than relying on every replica noticing a changed object at the same moment.
+
+### Operating and troubleshooting a mount
+
+- **Before the application starts:** Require an absolute guest path and reject
+  two attachments at the same path in one container or VM. A missing Secret,
+  unsupported runtime, or unreachable endpoint should identify the affected
+  volume and the action to take. For example: “`progress` could not mount at
+  `/checkpoints`: Secret `run-writer` was not found.” A reachable bucket with
+  an empty prefix, on the other hand, is a valid empty output directory.
+- **While the application runs:** A ready mount is not proof that every future
+  write will succeed. If the provider denies a write or credentials expire,
+  the application gets an I/O error and the workload should identify which
+  volume lost access, without printing credential values. For external storage
+  the customer restores access or updates the referenced Secret; for a Datum
+  bucket the platform handles renewal while the grant remains valid.
+- **On shutdown or removal:** A worker should finish and close its outputs
+  before declaring the job done. Stopping an instance does not turn open files
+  into saved objects. Removing the attachment stops that workload from using
+  it; it neither deletes completed outputs nor revokes the provider credentials
+  for other consumers. Revoke the grant at the provider to withdraw that access.
 
 ### Where local NVMe fits
 
