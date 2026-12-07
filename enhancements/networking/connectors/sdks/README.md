@@ -79,7 +79,8 @@ who support them, depend on that behavior being written down and tested.
 
 ### Non-Goals
 
-- Tunnel protocols other than MASQUE CONNECT-IP.
+- Tunnel protocols other than MASQUE CONNECT-IP. The contract keeps MASQUE in
+  its own transport document so that another protocol can be added beside it.
 - How the SDK is built, packaged and published.
 - A connection profile fetched from Datum's API. The SDK takes an endpoint, a
   VPC and a credential. A profile API belongs to the Connections service and
@@ -170,10 +171,16 @@ then adopts it. The contract covers:
   refused credential once before giving up, network changes, and how events
   reach a slow reader;
 - credential types, credential sources, and the grant format;
-- the MASQUE tunnel on the wire: the request and the contract version it
-  carries, how refusals map to errors, how
-  the assigned network is built, packet rules, and HTTP/2 fallback with the
-  move back to HTTP/3;
+- the session every tunnel runs in, whatever its protocol: the request and
+  the contract version it carries, how refusals map to errors, how the
+  assigned network is built, moves between sessions, why the provider ended
+  a session, and the packet rules;
+- the transport interface between the client's core and a transport, so
+  each SDK separates them the same way and the core can be tested against a
+  scripted transport;
+- what each transport has to define, and, in its own document, the
+  [MASQUE transport](transports/masque.md): CONNECT-IP over HTTP/3, the
+  HTTP/2 fallback and the move back to HTTP/3;
 - device modes, applying the network to the host, and logging rules;
 - the conformance scenarios the SDK must pass.
 
@@ -224,11 +231,12 @@ there.
 
 The suite is a test provider plus the contract's scenarios. The provider
 speaks real CONNECT-IP over HTTP/3 and HTTP/2, and a test can change its
-behavior between steps: refuse HTTP/3, rotate its token, end a session.
+behavior between steps: refuse HTTP/3, rotate its token, end a session with
+a reason.
 
-The contract lists 60 scenarios, grouped as Core, Credentials, MASQUE and
-Devices. A release of the SDK requires a passing run against the contract
-version it claims.
+The contract lists 75 scenarios. Core, Credentials, Session and Devices are
+in the contract, and MASQUE is in its transport document. A release of the
+SDK requires a passing run against the contract version it claims.
 
 ### Versioning
 
@@ -246,6 +254,10 @@ version it claims.
 - The SDK SHOULD also send its build version, as `galactic-sdk-version`, for
   diagnostics only. Compatibility depends on the contract version alone: a
   compatible client that omits its build version still connects.
+- While `0.1` clients remain, the provider SHOULD support both `0.1` and
+  `0.2`. Dropping `0.1` refuses those clients, which stop in `incompatible`,
+  so the provider keeps it until its session count by contract version shows
+  no `0.1` clients left.
 - Conformance scenarios MASQUE-23 to MASQUE-25 cover both outcomes.
 
 See the contract's [Contract version](contract.md#contract-version) section.
@@ -295,8 +307,10 @@ The conformance suite covers credential refusal, rotation and revocation.
 
 A faulty SDK release affects only the applications that upgrade to it, and an
 application can pin the previous version. A change in the provider that
-breaks the contract would affect every application at once, which is why
-provider changes must pass the conformance suite too.
+breaks the contract would affect every application at once. The conformance
+suite tests clients only, so it does not catch that. Provider-side checks,
+including that a `0.1` session gets no `SESSION_END` and a `0.2` session
+does, are not defined yet and are needed before the provider ships `0.2`.
 
 #### What specific metrics should inform a rollback?
 
@@ -334,8 +348,8 @@ client sent one.
 
 SLOs belong to the Connections service. For the SDK, the bar is behavioral:
 a client reconnects after a provider restart within its backoff bound (30
-seconds by default), and moves from HTTP/2 back to HTTP/3 without a
-reconnect once HTTP/3 becomes available.
+seconds by default), and a MASQUE tunnel moves from HTTP/2 back to HTTP/3
+without a reconnect once HTTP/3 becomes available.
 
 #### What are the SLIs (Service Level Indicators) an operator can use to determine the health of the service?
 
@@ -389,7 +403,8 @@ No.
 #### Will enabling / using this feature result in non-negligible increase of resource usage in any components?
 
 More clients means more provider sessions: one session per client, kept
-alive while idle.
+alive while idle, plus a second one for a few seconds while a MASQUE tunnel
+moves from HTTP/2 to HTTP/3.
 
 #### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
@@ -435,6 +450,10 @@ client bug from a provider problem.
 - 2026-12-02: SDK contract drafted, and this enhancement opened as
   `provisional`. The SDK sends its contract version when it connects, and an
   unsupported version is refused with a compatibility error.
+- 2026-12-07: Contract version 0.2 separates Datum Connect from MASQUE. The
+  session, refusals, assigned network and packet rules stay in the contract,
+  and MASQUE moves to its own transport document. The provider can now say
+  why it ended a session, which settles how a replaced session is reported.
 
 ## Drawbacks
 
