@@ -75,8 +75,8 @@ MASQUE adds one row to the contract's
 | 503 over HTTP/3 | The provider refuses HTTP/3 on this path | Fall back to HTTP/2 when `http` is `auto`, otherwise end the attempt |
 
 Any other refusal or connection failure over HTTP/3 also falls back to
-HTTP/2 when `http` is `auto`, except the refusals the contract says end
-the attempt without trying another path.
+HTTP/2 when `http` is `auto`. The refusals the contract says end the attempt
+without trying another path (401, 403, 400, 404 and 421) never fall back.
 
 ## Keeping a session alive
 
@@ -97,7 +97,9 @@ that out of its public API.
   HTTP/2 as DATAGRAM capsules for context ID 0. The client drops datagrams on
   any other context, such as the provider's MTU probes.
 - **Hop limit.** As RFC 9484 section 4.3 requires, the client decrements each
-  packet's hop limit and drops a packet whose hop limit would reach zero.
+  packet's hop limit, and drops and counts a packet whose hop limit would
+  reach zero. Datagrams on other contexts are not packets and are not
+  counted.
 
 The contract's [packet rules](../contract.md#packets) apply on both HTTP
 versions.
@@ -109,14 +111,18 @@ With `http` set to `auto`:
 1. Each attempt tries HTTP/3 first, then HTTP/2. After HTTP/3 fails, the
    client skips it, across reconnects, and goes straight to HTTP/2. It skips
    HTTP/3 for the current wait between moves back, or for 30 seconds when
-   `h3Retry` is 0.
-2. A tunnel on HTTP/2 tries HTTP/3 again after `h3Retry`, as a
+   `h3Retry` is 0. A network change ends the skip.
+2. The wait between moves back starts at `h3Retry`, and counts from when the
+   tunnel comes up on HTTP/2. After it, the tunnel tries HTTP/3 again as a
    [move](../contract.md#moves): it opens an HTTP/3 session alongside the
    running HTTP/2 one.
-3. When the move completes, the client reports `up` on HTTP/3.
+3. When the move completes, the client reports `up` on HTTP/3, and the wait
+   goes back to `h3Retry`.
 4. When the move fails, the client stays on HTTP/2 and doubles the wait, up
-   to 15 minutes, before trying again. A move that refuses the credential
-   leads to a reconnect with a fresh one, as the contract says.
+   to 15 minutes or `h3Retry` if that is longer, before trying again. A
+   network change resets the wait to `h3Retry`. A move that refuses the
+   credential ends the tunnel, and the client reconnects after the backoff,
+   as the contract says.
 
 With `http` set to `h3` or `h2`, or `h3Retry` set to 0, the client never
 moves between HTTP versions.
@@ -138,13 +144,17 @@ How MASQUE meets the contract's
 
 | Way the run ends | Outcome |
 |------------------|---------|
+| The core stopped the run | `Stopped` |
 | 401 or 403, on the attempt's session or on a move's new session | `CredentialRefused` |
-| 400 with `galactic-contract-versions` | `IncompatibleContract(versions)` |
-| No IPv6 prefix within the wait, or a network update with none | `NoAssignment` |
-| 400 without that header, 404 or 421; or, with `http` set to `h3`, any refusal over HTTP/3 | `ProviderStatus(status)` |
-| A `SESSION_END` with reason 0, 1 or 2, or with reason 3 outside a move | `SessionEnded(reason)` |
-| The device failed | `Device` |
-| A failed connection on the last path, 30 seconds of silence, a malformed capsule, the session ending without a `SESSION_END`, or a move that failed after the old session ended | `Transient(error)` |
+| 400 with `galactic-contract-versions` on the attempt's session | `IncompatibleContract(versions)` |
+| No IPv6 prefix within the wait on the attempt's session, or a network update with none | `NoAssignment` |
+| 400 without that header, 404 or 421 on the attempt's session; any other refusal on the last path, which is HTTP/2, or HTTP/3 when `http` is `h3` | `ProviderStatus(status)` |
+| A `SESSION_END` outside a move; during a move, one with reason 1 or 2 | `SessionEnded(reason)` |
+| A failed connection on the last path, 30 seconds of silence, a malformed capsule, the session ending without a `SESSION_END` outside a move, a move that failed or didn't complete within 5 seconds after the old session ended, or a device that failed | `Transient(error)` |
+
+On a move's new session, every refusal but 401 and 403 fails the move and
+keeps the run on HTTP/2, as the contract's [Moves](../contract.md#moves)
+says.
 
 ## Conformance
 
@@ -157,21 +167,21 @@ refuse it with a given status.
 | MASQUE-01 | Configuration without `authority` or `vpc` is rejected |
 | MASQUE-02 | The client is assigned its network and forwards packets both ways over HTTP/3 |
 | MASQUE-03 | Over HTTP/2, the same |
-| MASQUE-04 | Refusals map to errors as in the contract's [Refusals](../contract.md#refusals) and [Paths](#paths) |
+| MASQUE-04 | Refusals map to errors as in the contract's [Refusals](../contract.md#refusals) and [Paths](#paths): 401, 403, 400, 404 and 421 over HTTP/3 never try HTTP/2, and any other refusal over HTTP/2, or over HTTP/3 with `http` set to `h3`, reports `down` with `ProviderStatus` |
 | MASQUE-05 | HTTP/3 unanswered or refused with 503 falls back to HTTP/2 and reports `fallback` |
-| MASQUE-06 | A reconnect while HTTP/3 is being skipped goes straight to HTTP/2, also when `h3Retry` is 0 |
+| MASQUE-06 | A reconnect while HTTP/3 is being skipped goes straight to HTTP/2, also when `h3Retry` is 0, and a network change ends the skip |
 | MASQUE-07 | A tunnel on HTTP/2 moves back to HTTP/3 without a reconnect, and keeps its network when the provider assigns the same one |
-| MASQUE-08 | A failed move back keeps HTTP/2 and waits longer before the next try |
+| MASQUE-08 | A failed move back keeps HTTP/2 and doubles the wait before the next try, and a completed move resets it to `h3Retry` |
 | MASQUE-09 | No move back when `http` is `h3` or `h2`, or `h3Retry` is 0 |
-| MASQUE-10 | A move back that refuses the credential leads to a reconnect with a fresh one |
-| MASQUE-11 | The provider ending HTTP/2 during a successful move loses no tunnel |
+| MASQUE-10 | A move back that refuses the credential closes both sessions and reconnects after the backoff with the credential the source then returns |
+| MASQUE-11 | The provider ending HTTP/2 with reason 3 during a successful move loses no tunnel |
 | MASQUE-12 | The provider ending HTTP/2 when the move fails leads to a reconnect with backoff |
 | MASQUE-13 | The provider ending the session without a `SESSION_END`, over HTTP/3 or HTTP/2, leads to a reconnect with backoff |
 | MASQUE-14 | An idle session stays up, and a provider that stops answering at the transport level for 30 seconds ends it, over HTTP/3 and HTTP/2 |
-| MASQUE-15 | The hop limit is decremented, and a packet that would reach zero is dropped |
+| MASQUE-15 | The hop limit is decremented, and a packet that would reach zero is dropped and counted |
 | MASQUE-16 | A packet too large for the path is answered with Packet Too Big |
-| MASQUE-17 | Packets from outside the prefix are dropped and counted |
-| MASQUE-18 | A malformed capsule ends the session |
+| MASQUE-17 | Device packets with a source outside the prefix are dropped and counted |
+| MASQUE-18 | A malformed capsule, including one longer than 64 KiB, ends the session |
 | MASQUE-19 | The network is built from the assignment and routes as specified |
 | MASQUE-20 | New routes during a session are reported with the current state, without a reconnect |
 | MASQUE-21 | A new assignment during a session changes the address, and one with no IPv6 prefix leads to a reconnect |
@@ -180,3 +190,4 @@ refuse it with a given status.
 | MASQUE-24 | A client that sends no SDK build version, with a supported contract version, is admitted and reports `up` |
 | MASQUE-25 | A refused contract version reports `incompatible` and ends the run with `IncompatibleContract`, carrying the provider's supported versions, without trying HTTP/2 or retrying |
 | MASQUE-26 | Received packets to addresses outside the assigned prefix are dropped and counted, over HTTP/3 and HTTP/2 |
+| MASQUE-27 | A session that assigns no IPv6 prefix within the wait reports `down` with `NoAssignment` and retries with backoff |

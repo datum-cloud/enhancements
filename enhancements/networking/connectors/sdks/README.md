@@ -237,8 +237,9 @@ speaks real CONNECT-IP over HTTP/3 and HTTP/2 and real WireGuard, and a test
 can change its behavior between steps: refuse HTTP/3 or WireGuard, rotate its
 token, end a session with a reason.
 
-The contract lists 85 scenarios. Core, Credentials, Session and Devices are
-in the contract, and MASQUE and WireGuard are in their transport documents. A release of the
+The contract lists 89 scenarios. Core, Credentials, Session and Devices are
+in the contract, and MASQUE and WireGuard are in their transport documents.
+A release of the
 SDK requires a passing run against the contract version it claims.
 
 ### Versioning

@@ -110,7 +110,11 @@ contract's [packet rules](../contract.md#packets), so a route update never
 changes the peer.
 
 The client sends its handshake initiation as soon as it has the peer, and a
-keepalive as soon as the handshake completes. The tunnel is up when the first
+keepalive as soon as the handshake completes. `handshakeTimeout` counts from
+the first initiation to a peer. A new `WIREGUARD_PEER` before the first
+handshake completes replaces the peer, and the client starts a handshake
+with it and restarts the count; the first handshake with any peer brings the
+tunnel up. The tunnel is up when the first
 handshake completes; the client then reports `up` with transport `wg`.
 
 When no handshake completes within `handshakeTimeout`, the client closes the
@@ -149,22 +153,26 @@ How WireGuard meets the contract's
 
 - **Run.** A run generates a key pair, opens the session, waits for the
   network and the peer, and brings WireGuard up. It has one path and never
-  falls back or moves.
+  falls back or moves, so every `SESSION_END`, reason 3 included, ends the
+  run as `SessionEnded(reason)`. The core then acts on it as the contract's
+  [Ending a session](../contract.md#ending-a-session) says: for reason 3, it
+  reports `down` and reconnects with backoff.
 - **Up.** The run reports `up` with path `wg` once the first handshake has
-  completed, and again after each network update. A switch to a new peer
-  reports nothing.
+  completed, and again after each network update from then on. An update
+  that arrives before the first handshake is applied, and the first `up`
+  carries it. A switch to a new peer reports nothing.
 - **Across runs.** The transport keeps nothing; every run starts with a new
   key pair.
 
 | Way the run ends | Outcome |
 |------------------|---------|
+| The core stopped the run | `Stopped` |
 | 401 or 403 | `CredentialRefused` |
 | 400 with `galactic-contract-versions` | `IncompatibleContract(versions)` |
 | No IPv6 prefix or no peer within the wait, or a network update with no prefix | `NoAssignment` |
-| 400 without that header, 404, 421 or 501 | `ProviderStatus(status)` |
+| 400 without that header, 404, 421, 501, or any other refusal | `ProviderStatus(status)` |
 | A `SESSION_END` | `SessionEnded(reason)` |
-| The device failed | `Device` |
-| A failed connection, no handshake within `handshakeTimeout`, 75 seconds without an authenticated WireGuard packet, 30 seconds of silence on the session's connection, a malformed capsule, or the session ending without a `SESSION_END` | `Transient(error)` |
+| A failed connection, no handshake within `handshakeTimeout`, 75 seconds without an authenticated WireGuard packet, 30 seconds of silence on the session's connection, a malformed capsule, the session ending without a `SESSION_END`, or a device that failed | `Transient(error)` |
 
 ## Conformance
 
@@ -182,10 +190,10 @@ runs a real WireGuard endpoint, and can:
 | WG-02 | Every session sends a new public key in `galactic-wireguard-key`, as 44 characters of base64 |
 | WG-03 | A session with no peer within the wait is `NoAssignment` and retried with backoff, and a malformed peer capsule ends the session |
 | WG-04 | A new peer during a session takes effect without a reconnect or an event, restarts the silence timer, and leads to a reconnect when its handshake fails |
-| WG-05 | A WireGuard session refused with 501 reports `down` with `ProviderStatus` and retries with backoff, without opening a MASQUE session |
+| WG-05 | A WireGuard session refused with 501, or with a status the contract doesn't list such as 503, reports `down` with `ProviderStatus` and retries with backoff, without opening a MASQUE session |
 | WG-06 | A handshake that doesn't complete within `handshakeTimeout` leads to a reconnect with backoff, without opening a MASQUE session |
 | WG-07 | The client sends its handshake initiation as soon as it has the peer, and a keepalive as soon as the handshake completes |
-| WG-08 | The session ending takes the WireGuard tunnel down and leads to a reconnect |
+| WG-08 | The session ending takes the WireGuard tunnel down and leads to a reconnect, and a `SESSION_END` with reason 3 reports `down` and reconnects with backoff |
 | WG-09 | No authenticated WireGuard packet from the provider for 75 seconds ends the session and leads to a reconnect |
 | WG-10 | A healthy WireGuard tunnel with no capsules on its session stays up past the session's 30-second silence limit, and a dead HTTP/2 connection ends it |
 | WG-11 | Packets from outside the prefix, or to destinations outside the routes, are dropped and counted, and received packets to addresses outside the prefix are dropped |
