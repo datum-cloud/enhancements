@@ -398,7 +398,8 @@ No.
 
 More clients means more provider sessions: one session per client, kept
 alive while idle, plus a second one for a few seconds while a MASQUE tunnel
-moves from HTTP/2 to HTTP/3.
+moves from HTTP/2 to HTTP/3. A WireGuard client also adds one WireGuard peer on the
+provider for each session.
 
 #### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
