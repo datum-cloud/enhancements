@@ -35,8 +35,7 @@ latest-milestone: "v0.x"
 
 Datum Connect lets an application or a device outside Datum's platform join a
 Galactic VPC (gVPC) and reach its workloads over private addresses, through a
-MASQUE CONNECT-IP ([RFC 9484][rfc9484]) tunnel or, when the application
-chooses it, a WireGuard tunnel.
+MASQUE CONNECT-IP ([RFC 9484][rfc9484]) tunnel.
 
 This enhancement defines the Datum Connect SDK: the library an application
 embeds to join a gVPC.
@@ -80,8 +79,8 @@ who support them, depend on that behavior being written down and tested.
 
 ### Non-Goals
 
-- Tunnel protocols other than MASQUE CONNECT-IP and WireGuard, and falling
-  back from one of those to the other.
+- Tunnel protocols other than MASQUE CONNECT-IP. The contract keeps MASQUE in
+  its own transport document so that another protocol can be added beside it.
 - How the SDK is built, packaged and published.
 - A connection profile fetched from Datum's API. The SDK takes an endpoint, a
   VPC and a credential. A profile API belongs to the Connections service and
@@ -150,7 +149,7 @@ reads the counters to show throughput.
 | The SDK drifts from the contract | The SDK passes the conformance suite before every release, and a contract change lands together with the scenarios that test it |
 | The SDK passes the suite but misbehaves on real networks | Test the SDK against a real provider, not only the test provider, before its first release |
 | A bug in handling network data is exploitable, since the client parses data from the provider | The SDK treats all provider data as untrusted, and gets a security review before beta |
-| Credentials leak through logs or crash reports | The contract forbids logging credentials, grants, authorization headers or WireGuard private keys at any level |
+| Credentials leak through logs or crash reports | The contract forbids logging credentials, grants or authorization headers at any level |
 | Mobile platforms reject the SDK (memory limits, background rules, store review) | Prove the SDK inside each platform's VPN extension limits early, with a sample app |
 
 Security review covers how the SDK handles provider data and credentials. UX
@@ -172,12 +171,13 @@ then adopts it. The contract covers:
   refused credential once before giving up, network changes, and how events
   reach a slow reader;
 - credential types, credential sources, and the grant format;
-- the session every tunnel starts with: the request and the contract
-  version it carries, how refusals map to errors, how the assigned network is
-  built, and why the provider ended a session;
-- the two tunnels on the wire, which an application chooses between: MASQUE
-  CONNECT-IP with its HTTP/2 fallback and move back to HTTP/3, and WireGuard;
-  and their packet rules;
+- the session every tunnel runs in, whatever its protocol: the request and
+  the contract version it carries, how refusals map to errors, how the
+  assigned network is built, moves between sessions, why the provider ended
+  a session, and the packet rules;
+- what each transport has to define, and, in its own document, the
+  [MASQUE transport](transports/masque.md): CONNECT-IP over HTTP/3, the
+  HTTP/2 fallback and the move back to HTTP/3;
 - device modes, applying the network to the host, and logging rules;
 - the conformance scenarios the SDK must pass.
 
@@ -192,21 +192,20 @@ contract.
       ▼
   ┌──────────────────────── Datum Connect SDK ────────────────────────┐
   │  Client: states, events, reconnects, credential refetch            │
-  │  Tunnel: MASQUE (HTTP/3, falling back to HTTP/2) or WireGuard      │
+  │  Tunnel: MASQUE CONNECT-IP over HTTP/3, falling back to HTTP/2     │
   │  Device: TUN, file descriptor, packet I/O or userspace             │
   └────────────────────────────────────────────────────────────────────┘
-      │  session, WireGuard or CONNECT-IP    ▲  packets
+      │  CONNECT-IP                          ▲  packets
       ▼                                      │
-  Datum Connect provider ──► gVPC        Host or application
+  Datum MASQUE provider ──► gVPC         Host or application
 ```
 
 - **Client.** Owns the states and moves between them. It decides when to
   reconnect, when to refetch a credential and when to stop, and reports each
   change as an event.
-- **Tunnel.** Opens a session that signs in and learns the assigned network,
-  and carries packets both ways over the tunnel the application chose. A
-  MASQUE tunnel moves between HTTP/3 and HTTP/2 as the path allows; a
-  WireGuard tunnel never falls back to MASQUE.
+- **Tunnel.** Opens the CONNECT-IP session, learns the assigned network,
+  carries packets both ways, and moves between HTTP/3 and HTTP/2 as the path
+  allows.
 - **Device.** Exchanges packets with the host. The application chooses the
   mode; the client never closes the device.
 
@@ -228,13 +227,13 @@ there.
 ### Conformance suite
 
 The suite is a test provider plus the contract's scenarios. The provider
-speaks real CONNECT-IP over HTTP/3 and HTTP/2 and real WireGuard, and a test
-can change its behavior between steps: refuse HTTP/3 or WireGuard, rotate its
-token, end a session with a reason.
+speaks real CONNECT-IP over HTTP/3 and HTTP/2, and a test can change its
+behavior between steps: refuse HTTP/3, rotate its token, end a session with
+a reason.
 
-The contract lists 77 scenarios, grouped as Core, Credentials, Session,
-MASQUE, WireGuard and Devices. A release of the SDK requires a passing run
-against the contract version it claims.
+The contract lists 67 scenarios. Core, Credentials, Session and Devices are
+in the contract, and MASQUE is in its transport document. A release of the
+SDK requires a passing run against the contract version it claims.
 
 ### Versioning
 
@@ -340,8 +339,8 @@ client sent one.
 
 SLOs belong to the Connections service. For the SDK, the bar is behavioral:
 a client reconnects after a provider restart within its backoff bound (30
-seconds by default), and a MASQUE tunnel moves from HTTP/2 back to HTTP/3
-without a reconnect once HTTP/3 becomes available.
+seconds by default), and moves from HTTP/2 back to HTTP/3 without a
+reconnect once HTTP/3 becomes available.
 
 #### What are the SLIs (Service Level Indicators) an operator can use to determine the health of the service?
 
@@ -359,13 +358,12 @@ version show which clients still need to upgrade.
 
 #### Does this feature depend on any specific services running in the cluster?
 
-- The Connections service's provider, for WireGuard and MASQUE
+- The Connections service's MASQUE provider
   - Usage description: every client connects to it.
     - Impact of its outage on the feature: clients report `down` and keep
       retrying with backoff.
     - Impact of its degraded performance or high-error rates on the feature:
-      clients reconnect; MASQUE clients fall back to HTTP/2 when HTTP/3
-      fails.
+      clients reconnect, or fall back to HTTP/2 when HTTP/3 fails.
 - The grant authority that issues credentials
   - Usage description: applications obtain credentials from it.
     - Impact of its outage on the feature: running clients are unaffected;
@@ -375,7 +373,7 @@ version show which clients still need to upgrade.
 
 #### Will enabling / using this feature result in any new API calls?
 
-No. Clients talk to the provider, not to Datum's API.
+No. Clients talk to the MASQUE provider, not to Datum's API.
 
 #### Will enabling / using this feature result in introducing new API types?
 
@@ -396,9 +394,7 @@ No.
 #### Will enabling / using this feature result in non-negligible increase of resource usage in any components?
 
 More clients means more provider sessions: one session per client, kept
-alive while idle, plus a second one for a few seconds while a MASQUE tunnel
-moves from HTTP/2 to HTTP/3. A WireGuard client adds one WireGuard peer on the
-provider for each session.
+alive while idle.
 
 #### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
@@ -410,7 +406,7 @@ often each one retries.
 
 #### How does this feature react if the API server is unavailable?
 
-It doesn't depend on it. Clients connect to the provider directly.
+It doesn't depend on it. Clients connect to the MASQUE provider directly.
 
 #### What are other known failure modes?
 
@@ -421,17 +417,10 @@ It doesn't depend on it. Clients connect to the provider directly.
     credential.
   - Testing: conformance scenarios CORE-07 to CORE-11.
 - UDP is blocked on the client's network
-  - Detection: a MASQUE client reports `fallback` with transport `h2`. A
-    WireGuard client stays `down` and keeps retrying.
-  - Mitigations: none needed for MASQUE. For WireGuard, configure the client
-    to use MASQUE.
+  - Detection: the client reports `fallback` with transport `h2`.
+  - Mitigations: none needed; the tunnel works over HTTP/2.
   - Diagnostics: the SDK logs each transport failure.
-  - Testing: conformance scenarios MASQUE-05 and WG-06.
-- The provider doesn't offer WireGuard
-  - Detection: a WireGuard client reports `down` with a 501 provider status.
-  - Mitigations: configure the client to use MASQUE.
-  - Diagnostics: the provider's 501 refusal is logged.
-  - Testing: conformance scenario WG-05.
+  - Testing: conformance scenario MASQUE-05.
 - The provider no longer supports the SDK's contract version
   - Detection: the client reports `incompatible`, with the versions the
     provider supports.
@@ -451,11 +440,10 @@ client bug from a provider problem.
 - 2026-12-02: SDK contract drafted, and this enhancement opened as
   `provisional`. The SDK sends its contract version when it connects, and an
   unsupported version is refused with a compatibility error.
-- 2026-12-07: Contract version 0.2 adds WireGuard as a second tunnel the
-  application can choose instead of MASQUE, and moves signing in and the
-  assigned network into a session both tunnels share. The provider can
-  now say why it ended a session, which settles how a replaced session is
-  reported.
+- 2026-12-07: Contract version 0.2 separates Datum Connect from MASQUE. The
+  session, refusals, assigned network and packet rules stay in the contract,
+  and MASQUE moves to its own transport document. The provider can now say
+  why it ended a session, which settles how a replaced session is reported.
 
 ## Drawbacks
 
@@ -475,24 +463,6 @@ client bug from a provider problem.
 - **The contract as prose only, without a conformance suite.** The contract
   is written down but not tested. Without scenarios and a test provider,
   nothing shows that a release of the SDK still meets it.
-- **WireGuard configured through a separate control-plane API.** The client
-  registers its key with an API and gets back a WireGuard configuration, as
-  in Tailscale's model, and nothing but WireGuard runs afterwards. Stock
-  WireGuard clients could use it too. But the API would need its own way to
-  push network updates, and WireGuard drops an unknown peer silently, so the
-  client couldn't tell a revoked credential or a replaced session from a
-  network fault. A session over HTTPS keeps the contract's credential,
-  refusal and update rules the same for both transports.
-- **WireGuard only, without MASQUE.** WireGuard runs over UDP only. Networks
-  that block UDP would have no path at all, where MASQUE over HTTP/2 still
-  gets through on TCP port 443.
-- **WireGuard preferred, with fallback to MASQUE.** The client tries
-  WireGuard first and moves between the two tunnels as the path allows. It
-  needs rules for moving a live tunnel between protocols, for two sessions
-  per connector during a move, and for a path whose MTU WireGuard can't use,
-  and on a network that blocks UDP it waits for WireGuard to fail before it
-  connects. Letting the application choose one tunnel keeps each one's
-  behavior simple to state and to test.
 
 [rfc9484]: https://datatracker.ietf.org/doc/rfc9484/
 [issue-883]: https://github.com/datum-cloud/enhancements/issues/883
