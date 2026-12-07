@@ -339,8 +339,8 @@ client sent one.
 
 SLOs belong to the Connections service. For the SDK, the bar is behavioral:
 a client reconnects after a provider restart within its backoff bound (30
-seconds by default), and moves from HTTP/2 back to HTTP/3 without a
-reconnect once HTTP/3 becomes available.
+seconds by default), and a MASQUE tunnel moves from HTTP/2 back to HTTP/3
+without a reconnect once HTTP/3 becomes available.
 
 #### What are the SLIs (Service Level Indicators) an operator can use to determine the health of the service?
 
@@ -394,7 +394,8 @@ No.
 #### Will enabling / using this feature result in non-negligible increase of resource usage in any components?
 
 More clients means more provider sessions: one session per client, kept
-alive while idle.
+alive while idle, plus a second one for a few seconds while a MASQUE tunnel
+moves from HTTP/2 to HTTP/3.
 
 #### Can enabling / using this feature result in resource exhaustion of some node resources (PIDs, sockets, inodes, etc.)?
 
