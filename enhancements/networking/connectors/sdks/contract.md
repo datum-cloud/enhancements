@@ -71,8 +71,10 @@ Version 0.2 is not compatible with 0.1 (see
 - separates Datum Connect from MASQUE. Signing in, the contract version,
   refusals, capsules, the assigned network, network updates and the packet
   rules move into this document, and MASQUE moves to
-  [transports/masque.md](transports/masque.md). This document now lists what a
-  transport document has to define, in [Transports](#transports);
+  [transports/masque.md](transports/masque.md);
+- defines the [transport interface](#transport-interface) between the
+  client's core and a transport, and what a transport document has to
+  define;
 - adds the `galactic-client-id` request header, which lets the provider tell
   the client's own new session from another client's;
 - adds the `SESSION_END` capsule. The provider says why it ended a session,
@@ -456,8 +458,9 @@ A move:
    it at once.
 2. **Fails** when the new session is refused or ends before it completes. The
    client closes the new session and keeps the old one if it is still up. A
-   refused credential ends the tunnel, and the client follows the refusal
-   table's row for a credential refused before the tunnel came up.
+   refused credential ends the tunnel as `CredentialRefused` after the tunnel
+   came up: the client reports `down`, waits out the backoff, and reconnects
+   with the credential the source then returns.
 3. **Is cancelled** by a network change, which ends both sessions and
    reconnects at once.
 
@@ -512,6 +515,70 @@ such as MASQUE's hop-limit rule.
 
 ## Transports
 
+A transport carries the tunnel for one attempt. The client's core (its
+states, events, backoff, credential refetches and terminal states) and a
+transport meet at the [transport interface](#transport-interface). Every SDK
+separates the two this way, and each transport document says how its
+protocol meets the interface.
+
+The interface is part of the contract, not a public API. Applications never
+implement or call it, and an SDK need not expose it.
+
+### Transport interface
+
+**Run.** The core starts one run of the transport for each attempt, and gives
+it:
+
+| Input | Meaning |
+|-------|---------|
+| Configuration | The [common fields](#configuration) and the transport's own |
+| Credential | The bearer token for this attempt |
+| Client ID | The client's `galactic-client-id` |
+| Device | Where packets come from and go to |
+
+A run lasts until its tunnel ends. The core can stop a run at any time, when
+the caller stops the client or the host network changes. A stopped run ends
+promptly and reports nothing more.
+
+**Reports.** While it runs, the transport reports to the core:
+
+| Report | When | What the core does |
+|--------|------|--------------------|
+| `up(network, path)` | Each time the tunnel comes up: the first time, after a [network update](#network-updates), and after a completed [move](#moves) | Reports `up` or `fallback` with the network and path, and updates the snapshot. The first `up` of an attempt starts the stable window |
+| `sent(bytes)`, `received(bytes)`, `dropped()` | For each packet | Updates the counters |
+
+A transport reports `up` only once the session has delivered its network.
+Reports after the run has ended are ignored.
+
+**Outcome.** A run ends with exactly one outcome:
+
+| Outcome | When |
+|---------|------|
+| `Stopped` | The core stopped the run |
+| `CredentialRefused` | The provider refused the credential, on the attempt's session or on a move's new session |
+| `IncompatibleContract(versions)` | The provider refused the contract version |
+| `NoAssignment` | The session delivered no address, or anything else the transport needs before `up` |
+| `ProviderStatus(status)` | Any other refusal that ends the attempt |
+| `SessionEnded(reason)` | The provider ended the session with a `SESSION_END` the transport didn't absorb as part of a move |
+| `Device` | The device failed |
+| `Transient(error)` | Every other failure: a connection that failed or went silent, a malformed capsule, a failed move |
+
+The core turns the outcome into the client's next step, as
+[Running](#running) and [Ending a session](#ending-a-session) say. It knows
+whether the attempt reached `up`, so the transport doesn't report that.
+
+**What a transport does, and doesn't.** Within a run, a transport tries its
+own paths in order, falls back, and moves between them. It may remember what
+it learned across runs, such as a path to skip for a while. A transport never
+fetches a credential, waits out the backoff, retries a failed run, or decides
+a terminal state: those belong to the core.
+
+A transport reads from and writes to the device only during a run. When a run
+has ended, so has its device I/O. A packet it read but didn't send SHOULD
+reach the next run, as [Devices](#devices) says.
+
+### What a transport document defines
+
 A transport's session is an HTTP Extended CONNECT request that uses the
 Capsule Protocol and follows [Session](#session). A transport document
 defines, for its protocol:
@@ -528,6 +595,8 @@ defines, for its protocol:
 - how it keeps a session alive and when it treats the provider as silent,
   and how a test shortens those timers;
 - any packet rules it adds to [Packets](#packets);
+- how it meets the [transport interface](#transport-interface): when it
+  reports `up`, and which outcome each way its run can end produces;
 - its conformance scenarios.
 
 A transport document MUST NOT change a rule in this document.
@@ -568,7 +637,10 @@ credentials, grants or authorization headers, at any level.
 ## Conformance
 
 The SDK conforms when it passes every scenario in this document and in each
-transport document it implements. The scenarios run against a test provider
+transport document it implements. The Core, Credentials and Devices scenarios
+MAY run against a scripted transport that meets the
+[transport interface](#transport-interface); the Session scenarios and each
+transport's own run against the real transport and its test provider. The scenarios run against a test provider
 that can:
 
 - accept a configured token and VPC, and refuse others;
