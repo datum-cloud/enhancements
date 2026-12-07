@@ -33,12 +33,16 @@ The SDK connects one application or device to one Datum Galactic VPC (gVPC)
 from outside Datum's platform. It keeps a tunnel up, reports the network the
 provider assigns, and moves IP packets between the tunnel and a device.
 
+The tunnel is MASQUE or WireGuard. The application chooses one when it
+creates the client, and the client uses only that one: it never switches
+between them.
+
 The contract has these parts:
 
 | Part | What it covers |
 |------|----------------|
 | Core | The client, its states and events, reconnects, credentials |
-| Session | Signing in, the contract version, refusals, the assigned network and how a session ends, for every transport |
+| Session | Signing in, the contract version, refusals, the assigned network and how a session ends, for both tunnels |
 | MASQUE | Packets over CONNECT-IP, on HTTP/3 and HTTP/2 |
 | WireGuard | Packets over WireGuard, with a session that signs in and assigns the network |
 | Device modes | Where packets come from and go to |
@@ -47,24 +51,26 @@ Configuring the host's network ([Applying the network](#applying-the-network))
 is optional and platform-specific.
 
 Out of scope for this version: tunnel protocols other than MASQUE and
-WireGuard, WireGuard peers configured without the SDK, a connection profile
-fetched from Datum's API, IPv4, and DNS servers assigned by the provider. A
-userspace mode is an [open question](#open-questions).
+WireGuard, falling back from one tunnel to the other, WireGuard peers
+configured without the SDK, a connection profile fetched from Datum's API,
+IPv4, and DNS servers assigned by the provider. A userspace mode is an
+[open question](#open-questions).
 
 ## Changes from 0.1
 
 Version 0.2 is not compatible with 0.1 (see
 [Contract version](#contract-version)). It:
 
-- adds [WireGuard](#wireguard) as a transport, preferred over MASQUE when the
-  transport is `auto`;
+- adds [WireGuard](#wireguard) as a second tunnel, chosen with the new
+  `tunnel` field. MASQUE stays the default, and a client configured as in
+  0.1 behaves as in 0.1;
 - moves signing in, the contract version, refusals, the assigned network and
-  network updates out of MASQUE into [Session](#session), which every
-  transport shares;
-- adds the session end capsule, so the provider can say why it ended a
-  session, and a replaced session can be told apart from a dropped one;
-- adds the `masque` and `wg` transport settings and the `wgRetry` and
-  `handshakeTimeout` fields.
+  network updates out of MASQUE into [Session](#session), which both tunnels
+  share;
+- adds the `SESSION_END` capsule, so the provider can say why it ended a
+  session and a replaced session can be told apart from a dropped one;
+- defines when a move from HTTP/2 to HTTP/3 is complete, and what the client
+  does with the old session's end before then.
 
 Conformance scenarios keep their 0.1 IDs, even where the rule they check moved
 to [Session](#session).
@@ -98,8 +104,8 @@ keeps the meaning each object has here.
 
 | Field | Meaning |
 |-------|---------|
-| `transport` | `"wg"`, `"h3"` or `"h2"`: WireGuard, or MASQUE over HTTP/3 or HTTP/2 |
-| `fallback` | True when the preferred path failed, or was skipped, and this one was used instead |
+| `transport` | `"h3"` or `"h2"` for MASQUE, `"wg"` for WireGuard |
+| `fallback` | True when MASQUE's preferred HTTP version failed, or was skipped, and HTTP/2 was used instead. Always false for WireGuard |
 
 ### Stats
 
@@ -145,7 +151,7 @@ optionally a backoff policy and a logger. Creating it MUST fail with
 |-------|---------|----------|
 | `connecting` | An attempt is starting | No |
 | `up` | Forwarding on the preferred path | No |
-| `fallback` | Forwarding on a fallback path, such as MASQUE when WireGuard failed, or MASQUE over HTTP/2 | No |
+| `fallback` | Forwarding on a fallback path: MASQUE over HTTP/2 | No |
 | `down` | Not forwarding; waiting to reconnect, or idle | No |
 | `revoked` | The credential stays refused | Yes |
 | `replaced` | Another session took over | Yes |
@@ -174,8 +180,8 @@ No other failure ends the run. Each attempt:
    fails, or returns nothing, is a transient failure;
 3. opens a session and its tunnel;
 4. reports `up` or `fallback`, with the network and path, each time the
-   tunnel comes up, including when it moves from a fallback path back to the
-   preferred one within the same attempt;
+   tunnel comes up, including when it moves from HTTP/2 back to HTTP/3
+   within the same attempt;
 5. when the tunnel ends, decides what follows:
 
 | Outcome | Client action |
@@ -184,7 +190,7 @@ No other failure ends the run. Each attempt:
 | The host network changed | Report `down` with `NetworkChanged`, reset the backoff, reconnect at once |
 | `CredentialRefused` before the tunnel came up, first time | Fetch the credential again. The same credential revokes. A different one is tried at once, without a backoff wait |
 | `CredentialRefused` before the tunnel came up, with a refetched credential | Report `revoked` and end the run with `Revoked` |
-| The provider ended the session for its credential (see [Ending a session](#ending-a-session)) | As `CredentialRefused` before the tunnel came up, first time |
+| The provider ended the session because of its credential (see [Ending a session](#ending-a-session)) | Report `down`, fetch the credential again and reconnect at once, without a backoff wait |
 | Anything else, including `CredentialRefused` after the tunnel came up | Report `down` with the error, wait out the backoff, reconnect |
 
 ### Backoff
@@ -234,7 +240,7 @@ not running. Several changes reported before the client acts count as one.
 
 ### Bearer token
 
-A session authenticates with a bearer token, whatever its transport. Two
+A session authenticates with a bearer token, whatever its tunnel. Two
 credentials are the same when their tokens are equal; that equality is how
 the client tells a rotated credential from the one that was just refused.
 
@@ -275,7 +281,7 @@ The SDK MUST NOT log a credential, a grant, or an authorization header.
 Every tunnel starts with a session: one Extended CONNECT request that signs
 in, states the contract version, and stays open for as long as the tunnel
 runs. On it the provider assigns the network, updates it, and says why it
-ends the session. The tunnel lives exactly as long as its session.
+ends the session. The tunnel ends when its session ends.
 
 - For **MASQUE**, the session is the CONNECT-IP request, and its packets
   travel on the same request (see [MASQUE](#masque)).
@@ -287,15 +293,19 @@ ends the session. The tunnel lives exactly as long as its session.
 
 | Field | Meaning |
 |-------|---------|
+| `tunnel` | `masque` (the default) or `wireguard`. The client uses only this tunnel |
 | `authority` | Required. The provider's authority, sent exactly as the provider expects it |
 | `vpc` | Required. The VPC to join, as `namespace/name` |
 | `endpoint` | Where to connect, when it differs from `authority` |
 | `serverName` | The TLS server name to verify, when it differs from the authority's host |
 | `rootCAs` | Certificates that verify the provider, when not the system's |
-| `transport` | `auto` (the default) tries WireGuard, then MASQUE. `masque` tries MASQUE over HTTP/3, then HTTP/2. `wg`, `h3` or `h2` use one transport only |
-| `wgRetry` | How long a tunnel on MASQUE waits before trying to move to WireGuard, or off. 30 seconds by default |
-| `h3Retry` | How long a tunnel on HTTP/2 waits before trying to move back to HTTP/3, or off. 30 seconds by default |
-| `handshakeTimeout` | How long a WireGuard tunnel waits for its first handshake. 5 seconds by default |
+| `transport` | MASQUE only. `auto` (the default) tries HTTP/3 and falls back to HTTP/2; `h3` or `h2` use one HTTP version only |
+| `h3Retry` | MASQUE only. How long a tunnel on HTTP/2 waits before trying to move back to HTTP/3, or off. 30 seconds by default |
+| `handshakeTimeout` | WireGuard only. How long a tunnel waits for its first handshake. 10 seconds by default |
+
+Creating a client with `tunnel` set to `wireguard` and `transport` set to
+`h3`, or with any field that belongs to the other tunnel set to a value other
+than its default, fails with `InvalidConfig`.
 
 The SDK MAY offer a way to skip certificate verification for testing. It
 SHOULD make that hard to enable by accident.
@@ -318,14 +328,17 @@ carries:
 | `galactic-contract-version` | The contract version the SDK meets, such as `0.2` |
 | `galactic-sdk-version` | Optional. The SDK's build version, for diagnostics |
 
-And, by transport:
+And, by tunnel:
 
 | Field | MASQUE | WireGuard |
 |-------|--------|-----------|
 | `:protocol` | `connect-ip` | `galactic-wireguard` |
 | `:path` | `/.well-known/masque/ip/*/*/` | `/.well-known/galactic/wireguard/` |
-| `galactic-wireguard-key` | absent | The client's WireGuard public key, in base64 |
+| `galactic-wireguard-key` | absent | The client's WireGuard public key, as 44 characters of standard base64 with padding |
 | HTTP version | HTTP/3, or HTTP/2 as a fallback | HTTP/2 |
+
+`galactic-wireguard` and `/.well-known/galactic/wireguard/` are Datum's own
+values, not registered with IANA.
 
 The client fails the attempt when the provider does not support Extended
 CONNECT and, for MASQUE over HTTP/3, HTTP Datagrams. It keeps an idle session
@@ -344,7 +357,8 @@ support, is refused as described in [Refusals](#refusals).
 
 A provider that supports `0.2` admits a WireGuard session only from a client
 that sends `0.2`. While clients meeting `0.1` remain, the provider SHOULD
-support both versions.
+support both versions, and sends `SESSION_END` only to clients that send
+`0.2`.
 
 `galactic-sdk-version` names the SDK build, such as a release tag, so the
 provider can count and diagnose sessions by build. The SDK SHOULD send it. The
@@ -357,11 +371,30 @@ value: compatibility is decided by the contract version alone.
 |-------------------|---------|---------------|
 | 401 | The credential expired | `CredentialRefused` |
 | 403 | The credential was rotated, disabled or retired, or the VPC doesn't match | `CredentialRefused` |
-| 400 with a `galactic-contract-versions` header | The provider doesn't support the request's contract version. The header lists the versions it supports, comma-separated | `IncompatibleContract`, carrying the supported versions, without trying another transport |
-| 400 without that header, 404, 421 | A configuration problem, such as a malformed WireGuard key | End the attempt without trying another transport |
-| 501 to a WireGuard session | The provider doesn't offer WireGuard | Fall back to MASQUE when allowed, otherwise end the attempt |
+| 400 with a `galactic-contract-versions` header | The provider doesn't support the request's contract version. The header lists the versions it supports, comma-separated | `IncompatibleContract`, carrying the supported versions, without trying the other HTTP version |
+| 400 without that header, 404, 421, 501 | A configuration problem, such as a malformed WireGuard key, or a provider that doesn't offer WireGuard (501) | `ProviderStatus`. End the attempt without trying the other HTTP version |
 | 503 to MASQUE over HTTP/3 | The provider refuses HTTP/3 on this path | Fall back to HTTP/2 |
-| Any other refusal, or a connection failure | | Fall back to the next transport when allowed, otherwise end the attempt |
+| Any other refusal, or a connection failure | | MASQUE falls back to HTTP/2 when allowed; otherwise the attempt ends |
+
+The client never answers a refusal by switching to the other tunnel.
+
+### Capsules
+
+Sessions use the Capsule Protocol of
+[RFC 9297](https://datatracker.ietf.org/doc/rfc9297/) on both tunnels:
+
+- A capsule's type and length are variable-length integers. The client
+  accepts capsules up to 64 KiB; a longer one is malformed.
+- The client ignores capsule types it doesn't know, and on a WireGuard
+  session it also ignores `DATAGRAM` capsules.
+- A malformed capsule ends the session, and the client reconnects with
+  backoff.
+
+Datum's own capsule types are `WIREGUARD_PEER` (`0x67616c01`) and
+`SESSION_END` (`0x67616c02`). Both are larger than `0x3fffffff`, so they are
+sent as 8-byte variable-length integers. For example, a `SESSION_END` with
+reason 1 is the bytes `c0 00 00 00 67 61 6c 02 01 01`: the type, a length of
+1, and the reason.
 
 ### The assigned network
 
@@ -381,8 +414,7 @@ Once the provider admits the session:
    its `mtu` is 1280.
 
 The capsules are the ones [RFC 9484](https://datatracker.ietf.org/doc/rfc9484/)
-defines, on both transports. The provider assigns a connector the same prefix
-on every session, whatever its transport.
+defines, on both tunnels.
 
 For example, an assignment of `2001:db8:1::/96` gives the address
 `2001:db8:1::1`, and a range from `2001:db8:ff::` to
@@ -397,33 +429,37 @@ rules and, when the result differs from the current network:
 - reports its current state again, `up` or `fallback`, with the new network,
   without a reconnect;
 - updates the network snapshot, and applies the source and destination rules
-  of its transport to the new network at once.
+  of its tunnel to the new network at once.
 
 An update that assigns no IPv6 prefix ends the session, and the client
 reconnects.
 
 ### Ending a session
 
-The provider keeps one session per connector. Admitting a new session ends
-the old one, except as [WireGuard](#moving-between-wireguard-and-masque)
-describes.
+The provider keeps one session per connector: admitting a new session ends the
+old one.
 
 Before it ends a session on purpose, the provider sends a `SESSION_END`
-capsule (type `0x67616c02`) whose value is one variable-length integer, the
-reason:
+capsule whose value is one variable-length integer, the reason, and then
+closes the request stream cleanly:
 
 | Reason | Meaning | Client action |
 |--------|---------|---------------|
 | 0, or one the client doesn't know | No reason given | Reconnect with backoff |
 | 1 | Another session took over this connector | `Replaced` |
-| 2 | The credential expired or was retired | Refetch the credential, as for `CredentialRefused` before the tunnel came up |
+| 2 | The credential expired or was retired | Fetch the credential again and reconnect at once. The refusal rules then apply to the new attempt |
 
-A session that ends without a `SESSION_END` capsule ends with no reason given.
+A session that ends without a `SESSION_END` capsule, or with one whose value
+is empty or longer than one integer, ends with no reason given.
 
-While the client moves its own tunnel to a new session (see
-[Moving back to HTTP/3](#fallback-and-moving-back-to-http3) and
-[Moving between WireGuard and MASQUE](#moving-between-wireguard-and-masque)),
-the old session's end is part of the move, whatever its reason.
+While the client moves a MASQUE tunnel from HTTP/2 to HTTP/3 (see
+[Fallback and moving back to HTTP/3](#fallback-and-moving-back-to-http3)),
+the end of the HTTP/2 session doesn't take effect at once. The move is
+complete when the HTTP/3 session has delivered its network and carried a
+packet in either direction. If it completes, the HTTP/2 session's end was
+part of the move. If it fails, or doesn't complete within 5 seconds of the
+HTTP/2 session ending, the client acts on the HTTP/2 session's end as the
+table above says.
 
 ## MASQUE
 
@@ -443,42 +479,44 @@ are in [Session](#session).
 - **Source.** The client sends only IPv6 packets whose source is inside the
   assigned prefix, and counts the rest as `dropped`.
 - **Destination.** The client sends only packets whose destination is inside
-  one of the network's routes, and counts the rest as `dropped`. Both
-  transports apply this rule.
+  one of the network's routes, and counts the rest as `dropped`, over HTTP/3
+  and HTTP/2 alike.
 - **Hop limit.** As RFC 9484 section 4.3 requires, the client decrements each
   packet's hop limit and drops a packet whose hop limit would reach zero.
 - **Too big.** A packet larger than the path can carry is not sent. The
   client answers it with an ICMPv6 Packet Too Big, reporting an MTU of 1280,
   delivered back to the device.
-- **Capsules.** The client ignores capsule types it doesn't know. A malformed
-  capsule ends the session.
 
 Dropping a packet never ends the session.
 
 ### Fallback and moving back to HTTP/3
 
-When MASQUE may use both HTTP versions (`transport` is `auto` or `masque`):
+With `transport` set to `auto`:
 
-1. Each MASQUE attempt tries HTTP/3 first, then HTTP/2. After HTTP/3 fails,
-   the client skips it for a while, across reconnects, and goes straight to
+1. Each attempt tries HTTP/3 first, then HTTP/2. After HTTP/3 fails, the
+   client skips it for a while, across reconnects, and goes straight to
    HTTP/2.
 2. A tunnel on HTTP/2 tries HTTP/3 again after `h3Retry`, alongside the
    running HTTP/2 session.
 3. If the provider admits the HTTP/3 session, the client moves the tunnel
-   onto it without a reconnect, keeps the same address, closes the HTTP/2
-   session, and reports its state on HTTP/3: `up` when MASQUE is the
-   preferred transport, `fallback` otherwise.
+   onto it without a reconnect, closes the HTTP/2 session, and reports `up`
+   on HTTP/3. When the HTTP/3 session's network differs from the HTTP/2
+   one, the client reports the new network, as for a
+   [network update](#network-updates).
 4. If HTTP/3 refuses the credential, the client reconnects with a fresh one.
 5. If HTTP/3 fails otherwise, the client stays on HTTP/2 and doubles the
    wait, up to 15 minutes, before trying again.
-6. The provider ends the HTTP/2 session when it admits the HTTP/3 one. If the
-   move then doesn't complete promptly, the client reconnects.
+6. The provider ends the HTTP/2 session when it admits the HTTP/3 one. What
+   the client does with that end is in [Ending a session](#ending-a-session).
 
 ## WireGuard
 
-The client carries packets over WireGuard
+With `tunnel` set to `wireguard`, the client carries packets over WireGuard
 ([whitepaper](https://www.wireguard.com/papers/wireguard.pdf)), with a
 [session](#session) that signs in, exchanges keys and assigns the network.
+WireGuard runs over UDP only: on a network that blocks UDP, the client stays
+`down` and keeps retrying with backoff. An application that has to work there
+uses MASQUE.
 
 ### Keys
 
@@ -489,7 +527,7 @@ only: the SDK MUST NOT store, log or expose it.
 ### The peer
 
 Once the provider admits the session, it sends a `WIREGUARD_PEER` capsule
-(type `0x67616c01`) with:
+with:
 
 | Field | Size | Value |
 |-------|------|-------|
@@ -502,27 +540,31 @@ capsule of another length is malformed and ends the session.
 
 The provider may send a new `WIREGUARD_PEER` capsule during the session. The
 client then switches to the new peer without a reconnect and without an
-event.
+event, and starts a handshake with it at once. When that handshake doesn't
+complete within `handshakeTimeout`, the client closes the session and
+reconnects with backoff.
 
 ### Bringing the tunnel up
 
-With the network and the peer, the client sets up WireGuard: its own key, the
-provider as its one peer, and the network's routes as the peer's allowed IPs.
-The tunnel is up when the first handshake completes; the client then reports
-`up` or `fallback` with transport `wg`.
+With the network and the peer, the client sets up WireGuard: its own key, and
+the provider as its one peer, with `::/0` as the peer's allowed IPs. The
+client enforces the network's prefix and routes itself (see
+[Packets](#packets-1)), so a route update never has to change the peer.
 
-When no handshake completes within `handshakeTimeout`, WireGuard has failed:
-the client closes the session and falls back as
-[Moving between WireGuard and MASQUE](#moving-between-wireguard-and-masque)
-describes.
+The client sends its handshake initiation as soon as it has the peer, and a
+keepalive as soon as the handshake completes. The tunnel is up when the
+first handshake completes; the client then reports `up` with transport `wg`.
+
+When no handshake completes within `handshakeTimeout`, the client closes the
+session and reconnects with backoff.
 
 ### Keeping it up
 
-- The client sends a WireGuard keepalive every 25 seconds, so a NAT on its
-  path keeps the mapping, and keeps the session alive as any idle session.
+- Both the client and the provider send a WireGuard keepalive after 25
+  seconds without other traffic.
+- When the client has received no authenticated packet from the provider for
+  75 seconds, it closes the session and reconnects with backoff.
 - WireGuard rekeys on its own; the session plays no part in it.
-- When no handshake has completed for 3 minutes, the client closes the
-  session and reconnects.
 - When the session ends, the client takes the WireGuard tunnel down at once.
 
 ### Packets
@@ -539,31 +581,6 @@ describes.
 
 The client does not change the hop limit; the provider forwards as a router
 does. Dropping a packet never ends the session.
-
-### Moving between WireGuard and MASQUE
-
-When `transport` is `auto`:
-
-1. Each attempt tries WireGuard first. When the provider refuses the WireGuard
-   session with 501, or WireGuard fails as above, the client closes the
-   session and opens a MASQUE one, following MASQUE's own fallback, and
-   reports `fallback`. After WireGuard fails, the client skips it for a while,
-   across reconnects, and goes straight to MASQUE.
-2. A tunnel on MASQUE tries WireGuard again after `wgRetry`, alongside the
-   running MASQUE session.
-3. The provider admits that WireGuard session alongside the MASQUE one, and
-   ends the MASQUE session only once the first WireGuard handshake completes.
-   The client then moves the tunnel onto WireGuard without a reconnect, keeps
-   the same address, and reports `up` with transport `wg`.
-4. If the WireGuard session refuses the credential, the client reconnects with
-   a fresh one.
-5. If WireGuard fails otherwise, the client closes the WireGuard session,
-   stays on MASQUE, and doubles the wait, up to 15 minutes, before trying
-   again.
-
-With `transport` set to `wg`, a WireGuard failure ends the attempt, and the
-client retries with backoff. With `masque`, `h3` or `h2`, the client never
-tries WireGuard.
 
 ## Devices
 
@@ -582,7 +599,7 @@ For every mode:
   tunnel rather than be dropped.
 - A device that needs privileges the process lacks is reported as an error.
 
-The WireGuard transport uses the same device as MASQUE. It does not create a
+Both tunnels use the same devices. The WireGuard tunnel does not create a
 WireGuard interface in the host's kernel.
 
 ## Applying the network
@@ -612,14 +629,19 @@ test provider that can:
   assignment or new routes during a session;
 - answer the packets a client sends, over MASQUE and over WireGuard;
 - leave HTTP/3 unanswered, or refuse it with a given status;
-- refuse WireGuard sessions with a given status, leave WireGuard handshakes
-  unanswered, and send a new peer during a session;
+- refuse WireGuard sessions with a given status, send no peer or a new peer,
+  leave WireGuard handshakes unanswered, and stop answering after the first
+  handshake;
 - rotate its token, so open sessions stay and new ones need the new token;
 - end the open session, with or without a `SESSION_END` reason;
 - end the old session when a new one for the same connector is admitted;
 - report which transports it admitted, in order;
 - support a configured set of contract versions, and report the version
   headers each request carried.
+
+A test build of the SDK MAY shorten the WireGuard timers (the handshake
+timeout, the keepalive interval and the 75-second silence) so the scenarios
+run quickly.
 
 ### Core
 
@@ -667,10 +689,10 @@ test provider that can:
 
 | ID | Scenario |
 |----|----------|
-| SESSION-01 | A session ended with reason 1 reports `replaced` and ends the run with `Replaced`, over every transport |
-| SESSION-02 | A session ended with reason 2 refetches the credential: a fresh one reconnects at once, the same one revokes |
-| SESSION-03 | A session ended with reason 0, an unknown reason or no `SESSION_END` capsule reconnects with backoff |
-| SESSION-04 | The old session's end during a move, whatever its reason, neither ends the run nor reconnects |
+| SESSION-01 | A session ended with reason 1 reports `replaced` and ends the run with `Replaced`, over MASQUE and over WireGuard |
+| SESSION-02 | A session ended with reason 2 fetches the credential again and reconnects at once, without a backoff wait |
+| SESSION-03 | A session ended with reason 0, an unknown reason, a malformed `SESSION_END` or no `SESSION_END` reconnects with backoff |
+| SESSION-04 | The HTTP/2 session's end during a move to HTTP/3 is ignored when the move completes, and acted on when the move fails or takes longer than 5 seconds |
 
 ### MASQUE
 
@@ -697,31 +719,28 @@ test provider that can:
 | MASQUE-19 | The network is built from the assignment and routes as specified |
 | MASQUE-20 | New routes during a session are reported with the current state, without a reconnect |
 | MASQUE-21 | A new assignment during a session changes the address, and one with no IPv6 prefix leads to a reconnect |
-| MASQUE-22 | Packets to destinations outside the routes are dropped and counted, over both transports |
-| MASQUE-23 | Every request carries the contract version the SDK reports at run time, over every transport |
+| MASQUE-22 | Packets to destinations outside the routes are dropped and counted, over HTTP/3 and HTTP/2 |
+| MASQUE-23 | Every request carries the contract version the SDK reports at run time, for both tunnels |
 | MASQUE-24 | A client that sends no SDK build version, with a supported contract version, is admitted and reports `up` |
-| MASQUE-25 | A refused contract version reports `incompatible` and ends the run with `IncompatibleContract`, carrying the provider's supported versions, without trying another transport or retrying |
+| MASQUE-25 | A refused contract version reports `incompatible` and ends the run with `IncompatibleContract`, carrying the provider's supported versions, without trying the other HTTP version or retrying |
 
 ### WireGuard
 
 | ID | Scenario |
 |----|----------|
-| WG-01 | The client is assigned its network and forwards packets both ways over WireGuard, and reports `up` with transport `wg` |
-| WG-02 | Every session sends a new public key in `galactic-wireguard-key` |
-| WG-03 | A session with no peer within the wait is `NoAssignment`, and a malformed peer capsule ends the session |
-| WG-04 | A new peer during a session takes effect without a reconnect or an event |
-| WG-05 | A WireGuard session refused with 501 falls back to MASQUE and reports `fallback` |
-| WG-06 | A handshake that doesn't complete within `handshakeTimeout` falls back to MASQUE and reports `fallback` |
-| WG-07 | A reconnect while WireGuard is being skipped goes straight to MASQUE |
-| WG-08 | A tunnel on MASQUE moves to WireGuard without a reconnect, keeps its address and reports `up` |
-| WG-09 | A failed move to WireGuard keeps MASQUE and waits longer before the next try |
-| WG-10 | No move to WireGuard when the transport isn't `auto` or `wgRetry` is off |
-| WG-11 | With `transport` set to `wg`, a WireGuard failure reconnects with backoff and never tries MASQUE |
-| WG-12 | The session ending takes the WireGuard tunnel down and leads to a reconnect |
-| WG-13 | No completed handshake for 3 minutes ends the session and leads to a reconnect |
-| WG-14 | Packets from outside the prefix, or to destinations outside the routes, are dropped and counted |
-| WG-15 | A packet larger than the network's MTU is answered with Packet Too Big |
-| WG-16 | Network updates during a session apply as over MASQUE, without a reconnect |
+| WG-01 | The client is assigned its network and forwards packets both ways over WireGuard, and reports `up` with transport `wg` and `fallback` false |
+| WG-02 | Every session sends a new public key in `galactic-wireguard-key`, as 44 characters of base64 |
+| WG-03 | A session with no peer within the wait is `NoAssignment` and retried with backoff, and a malformed peer capsule ends the session |
+| WG-04 | A new peer during a session takes effect without a reconnect or an event, and one whose handshake fails leads to a reconnect |
+| WG-05 | A WireGuard session refused with 501 reports `down` with `ProviderStatus` and retries with backoff, without opening a MASQUE session |
+| WG-06 | A handshake that doesn't complete within `handshakeTimeout` leads to a reconnect with backoff, without opening a MASQUE session |
+| WG-07 | The session ending takes the WireGuard tunnel down and leads to a reconnect |
+| WG-08 | No authenticated packet from the provider for 75 seconds ends the session and leads to a reconnect |
+| WG-09 | Packets from outside the prefix, or to destinations outside the routes, are dropped and counted, and received packets to addresses outside the prefix are dropped |
+| WG-10 | A packet larger than the network's MTU is answered with Packet Too Big |
+| WG-11 | Network updates during a session apply without a reconnect, including routes added after the tunnel came up |
+| WG-12 | The private key never appears in the SDK's output, at any log level |
+| WG-13 | A client configured for one tunnel never opens a session for the other, and configuration that mixes the two is rejected |
 
 ### Devices
 
@@ -740,10 +759,9 @@ These need a decision before the contract reaches version 1:
    on the application's behalf needs its own part of the contract.
 2. **WireGuard path MTU.** WireGuard adds 80 bytes over IPv6 and 60 over IPv4,
    so a 1280-byte inner packet needs a path MTU of 1360 bytes over IPv6. On a
-   smaller path, large packets are lost without an error, and the handshake,
-   which is small, still succeeds. The contract needs a rule to detect this,
-   such as a probe after the first handshake, and to fall back to MASQUE when
-   it fails.
+   smaller path, large packets are lost without an error, while the
+   handshake, which is small, still succeeds. A probe with a full-size packet
+   before the client reports `up` would catch it.
 3. **More than one WireGuard endpoint.** The peer capsule names one endpoint.
    A provider reachable over both IPv4 and IPv6, or through several sites, may
    need to offer a list for the client to try in order.
