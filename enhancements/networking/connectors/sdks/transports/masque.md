@@ -1,6 +1,6 @@
 # Datum Connect SDK contract: MASQUE transport
 
-**Status:** draft, part of contract version 0.2.
+**Status:** draft, part of contract version 0.3.
 
 This document defines the MASQUE transport of the
 [Datum Connect SDK contract](../contract.md). The client speaks CONNECT-IP
@@ -30,7 +30,8 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 
 ## Configuration
 
-These fields add to the contract's
+A client uses this transport when its `tunnel` field is `masque`, the
+default. These fields add to the contract's
 [Configuration](../contract.md#configuration):
 
 | Field | Meaning |

@@ -1,6 +1,6 @@
 # Datum Connect SDK contract
 
-**Status:** draft, contract version 0.2.
+**Status:** draft, contract version 0.3.
 
 This document defines what the Datum Connect SDK does: the objects it
 exposes, the client's states and how it moves between them, how it handles
@@ -10,11 +10,15 @@ SDK conforms to this contract and proves it with the scenarios in
 [Conformance](#conformance).
 
 Each tunnel protocol, a **transport**, is defined in its own document under
-[`transports/`](transports/). This version defines one:
+[`transports/`](transports/). This version defines two:
 
-| Transport | Document |
-|-----------|----------|
-| MASQUE CONNECT-IP over HTTP/3 and HTTP/2 | [transports/masque.md](transports/masque.md) |
+| Transport | `tunnel` | Document |
+|-----------|----------|----------|
+| MASQUE CONNECT-IP over HTTP/3 and HTTP/2 | `masque` (the default) | [transports/masque.md](transports/masque.md) |
+| WireGuard | `wireguard` | [transports/wireguard.md](transports/wireguard.md) |
+
+A client uses exactly one transport, the one its `tunnel` field names. It
+never switches to another, and never falls back from one to another.
 
 One contract version covers this document and every transport document. A
 change to any of them that an existing SDK release would fail is a new
@@ -26,6 +30,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 ## Contents
 
 - [Scope](#scope)
+- [Changes from 0.2](#changes-from-02)
 - [Changes from 0.1](#changes-from-01)
 - [Object model](#object-model)
 - [Client lifecycle](#client-lifecycle)
@@ -58,9 +63,23 @@ The contract has these parts:
 Configuring the host's network ([Applying the network](#applying-the-network))
 is optional and platform-specific.
 
-Out of scope for this version: transports other than MASQUE, a connection
-profile fetched from Datum's API, IPv4, and DNS servers assigned by the
-provider. A userspace mode is an [open question](#open-questions).
+Out of scope for this version: transports other than MASQUE and WireGuard,
+falling back from one transport to another, WireGuard peers configured
+without the SDK, a connection profile fetched from Datum's API, IPv4, and DNS
+servers assigned by the provider. A userspace mode is an [open question](#open-questions).
+
+## Changes from 0.2
+
+Version 0.3 is not compatible with 0.2 (see
+[Contract version](#contract-version)). It:
+
+- adds the [WireGuard transport](transports/wireguard.md), and the `tunnel`
+  field that chooses between it and MASQUE. MASQUE stays the default, and a
+  client configured as in 0.2 behaves as in 0.2;
+- adds `NoAssignment` for a WireGuard session that delivers no peer;
+- adds WireGuard private keys to what the SDK never logs;
+- requires the Session scenarios to pass on every transport the SDK
+  implements.
 
 ## Changes from 0.1
 
@@ -113,7 +132,7 @@ keeps the meaning each object has here.
 
 | Field | Meaning |
 |-------|---------|
-| `transport` | The path within the transport, with values the transport document defines, such as `"h3"` and `"h2"` for MASQUE |
+| `transport` | The path within the transport, with values the transport document defines: `"h3"` and `"h2"` for MASQUE, `"wg"` for WireGuard |
 | `fallback` | True when the transport's preferred path failed, or was skipped, and this one was used instead. A client configured for one path only never reports a fallback |
 
 ### Stats
@@ -140,7 +159,7 @@ idiomatic:
 | `Replaced` | Another session took over this client's identity | Terminal |
 | `IncompatibleContract` | The provider doesn't support the contract version the SDK meets. Carries the versions the provider supports | Terminal |
 | `NetworkChanged` | The client ended a tunnel because the host network changed | Reported with a `down` event, never terminal |
-| `NoAssignment` | The provider admitted the session but assigned no address | Retried with backoff |
+| `NoAssignment` | The provider admitted the session but assigned no address, or no peer for a WireGuard session | Retried with backoff |
 | `ProviderStatus` | The provider refused the session, with its HTTP status | See [Refusals](#refusals) |
 | `InvalidConfig` | The configuration is incomplete or malformed | Reported when the client is created, never retried |
 
@@ -302,13 +321,16 @@ versions it uses, and whether packets travel on the session itself.
 
 | Field | Meaning |
 |-------|---------|
+| `tunnel` | `masque` (the default) or `wireguard`: the one transport the client uses |
 | `authority` | Required. The provider's authority, sent exactly as the provider expects it |
 | `vpc` | Required. The VPC to join, as `namespace/name` |
 | `endpoint` | Where to connect, when it differs from `authority` |
 | `serverName` | The TLS server name to verify, when it differs from the authority's host |
 | `rootCAs` | Certificates that verify the provider, when not the system's |
 
-Each transport document adds its own fields.
+Each transport document adds its own fields. An unknown `tunnel` value is
+`InvalidConfig`, and so is a field that belongs to a transport other than the
+one `tunnel` names.
 
 The SDK MAY offer a way to skip certificate verification for testing. It
 SHOULD make that hard to enable by accident.
@@ -329,7 +351,7 @@ Every session request carries:
 | `capsule-protocol` | `?1` |
 | `authorization` | `Bearer <token>` |
 | `galactic-vpc` | `vpc` |
-| `galactic-contract-version` | The contract version the SDK meets, such as `0.2` |
+| `galactic-contract-version` | The contract version the SDK meets, such as `0.3` |
 | `galactic-sdk-version` | Optional. The SDK's build version, for diagnostics |
 
 The client fails the attempt when the provider does not support Extended
@@ -342,12 +364,14 @@ same version the SDK reports at run time.
 
 The provider supports a set of contract versions and admits a request whose
 version has the same major version as one of them. While the contract is at
-version 0, each minor version counts as a major version: `0.1` and `0.2` are
+version 0, each minor version counts as a major version: `0.2` and `0.3` are
 not compatible. A request without a version, or with one the provider doesn't
 support, is refused as described in [Refusals](#refusals).
 
-While clients meeting `0.1` remain, the provider SHOULD support both versions,
-and sends `SESSION_END` only on sessions whose request carried `0.2`.
+While clients meeting an older version remain, the provider SHOULD support
+it too. It sends `SESSION_END` only on sessions whose request carried `0.2` or
+later, and admits a WireGuard session only from a client that sends `0.3` or
+later.
 
 `galactic-sdk-version` names the SDK build, such as a release tag, so the
 provider can count and diagnose sessions by build. The SDK SHOULD send it. The
@@ -380,10 +404,11 @@ Sessions use the Capsule Protocol of
   backoff.
 
 Datum's own capsule types are larger than `0x3fffffff`, so they are sent as
-8-byte variable-length integers. This version defines one:
+8-byte variable-length integers. This version defines two:
 
 | Capsule | Type |
 |---------|------|
+| `WIREGUARD_PEER` | `0x67616c01`, defined in [transports/wireguard.md](transports/wireguard.md#the-peer) |
 | `SESSION_END` | `0x67616c02` |
 
 For example, a `SESSION_END` with reason 1 is the bytes
@@ -498,8 +523,8 @@ such as MASQUE's hop-limit rule.
 
 A transport document defines, for its protocol:
 
-- its configuration fields, their defaults, and which values are
-  `InvalidConfig`;
+- its `tunnel` value, its configuration fields, their defaults, and which
+  values are `InvalidConfig`;
 - the `:protocol` and `:path` of its session request, and the HTTP versions
   it uses;
 - how packets travel: on the session, or on a separate channel the session
@@ -544,12 +569,14 @@ host by itself.
 ## Logging
 
 The SDK SHOULD let the caller supply a logger. The SDK MUST NOT log
-credentials, grants or authorization headers, at any level.
+credentials, grants, authorization headers or WireGuard private keys, at any
+level.
 
 ## Conformance
 
 The SDK conforms when it passes every scenario in this document and in each
-transport document it implements. The scenarios run against a test provider
+transport document it implements. The Session scenarios run on every
+transport the SDK implements. The scenarios run against a test provider
 that can:
 
 - accept a configured token and VPC, and refuse others;
