@@ -132,7 +132,7 @@ keeps the meaning each object has here.
 | `packetsOut`, `bytesOut` | Packets and bytes sent into the tunnel |
 | `packetsIn`, `bytesIn` | Packets and bytes delivered to the device |
 | `reconnects` | Tunnels that came up and later went down |
-| `dropped` | Packets the client did not forward: device packets from outside the assigned prefix or to destinations outside the routes, and received packets to addresses outside the prefix |
+| `dropped` | Packets the client did not forward: device packets from outside the assigned prefix or to destinations outside the routes, and received packets to addresses outside the prefix, and packets a transport's own rules drop, such as MASQUE's hop limit |
 | `path` | The path of the current or last tunnel |
 
 Counters MUST NOT reset while the client exists.
@@ -368,11 +368,11 @@ value: compatibility is decided by the contract version alone.
 
 | Provider response | Meaning | Client action |
 |-------------------|---------|---------------|
-| 401 | The credential expired | `CredentialRefused` |
-| 403 | The credential was rotated, disabled or retired, or the VPC doesn't match | `CredentialRefused` |
+| 401 | The credential expired | `CredentialRefused`. End the attempt without trying another path |
+| 403 | The credential was rotated, disabled or retired, or the VPC doesn't match | `CredentialRefused`. End the attempt without trying another path |
 | 400 with a `galactic-contract-versions` header | The provider doesn't support the request's contract version. The header lists the versions it supports, comma-separated | `IncompatibleContract`, carrying the supported versions, without trying another path |
 | 400 without that header, 404, 421 | A configuration problem | `ProviderStatus`. End the attempt without trying another path |
-| Any other refusal, or a connection failure | | As the transport document says: try its next path when it has one and is allowed to, otherwise end the attempt |
+| Any other refusal, or a connection failure | | As the transport document says: try its next path when it has one and is allowed to. Otherwise end the attempt: a refusal as `ProviderStatus`, a connection failure as a transient failure |
 
 A transport document may add rows, such as a status that sends the client to
 its next path.
@@ -456,18 +456,25 @@ A move:
    `up` or `fallback` on the new path. If the new network differs from the
    old one, the event carries the new network and the packet rules switch to
    it at once.
-2. **Fails** when the new session is refused or ends before it completes. The
-   client closes the new session and keeps the old one if it is still up. A
-   refused credential ends the tunnel as `CredentialRefused` after the tunnel
-   came up: the client reports `down`, waits out the backoff, and reconnects
-   with the credential the source then returns.
+2. **Fails** when the new session is refused, assigns no IPv6 prefix, or ends
+   before it completes. The client closes the new session and keeps the old
+   one if it is still up. A failed move never ends the run by itself: a
+   refused contract version, `NoAssignment` or `ProviderStatus` on the new
+   session only fails the move. The one exception is a refused credential,
+   which ends the tunnel as `CredentialRefused` after the tunnel came up: the
+   client closes both sessions, reports `down`, waits out the backoff, and
+   reconnects with the credential the source then returns.
 3. **Is cancelled** by a network change, which ends both sessions and
    reconnects at once.
 
 Until a move completes, the client forwards on whichever of the two sessions
-is up. When the old session has ended and the move fails, or doesn't complete
-within 5 seconds of the old session's end, the client reports `down` and
-reconnects with backoff.
+is up. How the old session ends decides what follows:
+
+| Old session ends with | Client action |
+|-----------------------|---------------|
+| Reason 1 | `Replaced`, as below |
+| Reason 2 | The move is abandoned: the client closes the new session and acts on reason 2 as [Ending a session](#ending-a-session) says |
+| Reason 3, reason 0, an unknown reason, no `SESSION_END`, or a reset | The move goes on. When it fails, or doesn't complete within 5 seconds of the old session's end, the client reports `down` and reconnects with backoff |
 
 A session that ends with reason 1 ends the run with `Replaced`, during a move
 or not, whichever of the two sessions it is.
@@ -538,7 +545,7 @@ it:
 
 A run lasts until its tunnel ends. The core can stop a run at any time, when
 the caller stops the client or the host network changes. A stopped run ends
-promptly and reports nothing more.
+promptly with `Stopped` and makes no other report.
 
 **Reports.** While it runs, the transport reports to the core:
 
@@ -557,14 +564,19 @@ Reports after the run has ended are ignored.
 | `Stopped` | The core stopped the run |
 | `CredentialRefused` | The provider refused the credential, on the attempt's session or on a move's new session |
 | `IncompatibleContract(versions)` | The provider refused the contract version |
-| `NoAssignment` | The session delivered no address, or anything else the transport needs before `up` |
-| `ProviderStatus(status)` | Any other refusal that ends the attempt |
-| `SessionEnded(reason)` | The provider ended the session with a `SESSION_END` the transport didn't absorb as part of a move |
-| `Device` | The device failed |
-| `Transient(error)` | Every other failure: a connection that failed or went silent, a malformed capsule, a failed move |
+| `NoAssignment` | The attempt's session delivered no address, or anything else the transport needs before `up` |
+| `ProviderStatus(status)` | Any other refusal that ends the attempt, on its last path |
+| `SessionEnded(reason)` | The provider ended the session with a `SESSION_END` that [Moves](#moves) doesn't treat as part of a move |
+| `Transient(error)` | Every other failure: a connection that failed or went silent, a malformed capsule, a failed move, a device that failed |
+
+Refusals and failures of a move's new session end the run only as
+[Moves](#moves) says: a refused credential ends it with `CredentialRefused`,
+and everything else fails the move and keeps the run going.
 
 The core turns the outcome into the client's next step, as
-[Running](#running) and [Ending a session](#ending-a-session) say. It knows
+[Running](#running) and [Ending a session](#ending-a-session) say. A device
+failure is transient: the core reports `down` with the device's error, waits
+out the backoff, and reconnects. It knows
 whether the attempt reached `up`, so the transport doesn't report that.
 
 **What a transport does, and doesn't.** Within a run, a transport tries its
@@ -640,8 +652,9 @@ The SDK conforms when it passes every scenario in this document and in each
 transport document it implements. The Core, Credentials and Devices scenarios
 MAY run against a scripted transport that meets the
 [transport interface](#transport-interface). The Session scenarios, and each
-transport's own, run against the real transport and a test provider that
-can:
+transport's own, run against the real transport. The move scenarios
+(SESSION-01's move clause, SESSION-04 to SESSION-07 and SESSION-10 to
+SESSION-12) apply only to a transport that moves. The test provider can:
 
 - accept a configured token and VPC, and refuse others;
 - assign a configured prefix and advertise configured routes, and send a new
@@ -712,13 +725,16 @@ Each transport document lists what else its test provider can do.
 | SESSION-07 | A network change during a move ends both sessions and reconnects at once |
 | SESSION-08 | Every session of a client carries the same `galactic-client-id`, and a new client sends a different one |
 | SESSION-09 | A session ended with reason 3 outside a move reports `down` and reconnects with backoff |
+| SESSION-10 | During a move, the old session ending with reason 0, with no `SESSION_END`, or with a reset doesn't reconnect when the move completes within 5 seconds |
+| SESSION-11 | During a move, the old session ending with reason 2 abandons the move and acts as reason 2 |
+| SESSION-12 | A move whose new session is refused with a contract version, a 404, or no IPv6 prefix keeps the old session and the run, and a move whose new session refuses the credential closes both sessions, reports `down` with `CredentialRefused` and reconnects after the backoff |
 
 ### Devices
 
 | ID | Scenario |
 |----|----------|
 | DEV-01 | Packets read during a reconnect reach the next tunnel |
-| DEV-02 | A device failure ends the attempt |
+| DEV-02 | A device failure ends the attempt, reports `down` with the device's error, and reconnects with backoff |
 | DEV-03 | Stopping the client leaves the device open |
 
 ## Open questions
