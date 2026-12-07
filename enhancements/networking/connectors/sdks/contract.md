@@ -357,7 +357,17 @@ not compatible. A request without a version, or with one the provider doesn't
 support, is refused as described in [Refusals](#refusals).
 
 While clients meeting `0.1` remain, the provider SHOULD support both versions,
-and sends `SESSION_END` only on sessions whose request carried `0.2`.
+and sends `SESSION_END` only on sessions whose request carried `0.2`. A
+provider that drops `0.1` refuses those clients as described above, and they
+stop in `incompatible`. It SHOULD drop `0.1` only once its count of sessions
+by contract version shows no `0.1` clients remain.
+
+A `0.1` client sends no `galactic-client-id`, so when a `0.1` and a `0.2`
+client share a connector, each takeover ends the other's session with reason
+1. The `0.2` client stops as `Replaced`; the `0.1` client, which receives no
+`SESSION_END`, reconnects as it did under `0.1`. This is intended: two clients
+on one connector is a misconfiguration, and the `0.2` client stops rather than
+fight for it.
 
 `galactic-sdk-version` names the SDK build, such as a release tag, so the
 provider can count and diagnose sessions by build. The SDK SHOULD send it. The
@@ -457,13 +467,14 @@ A move:
    old one, the event carries the new network and the packet rules switch to
    it at once.
 2. **Fails** when the new session is refused, assigns no IPv6 prefix, or ends
-   before it completes. The client closes the new session and keeps the old
-   one if it is still up. A failed move never ends the run by itself: a
-   refused contract version, `NoAssignment` or `ProviderStatus` on the new
-   session only fails the move. The one exception is a refused credential,
-   which ends the tunnel as `CredentialRefused` after the tunnel came up: the
-   client closes both sessions, reports `down`, waits out the backoff, and
-   reconnects with the credential the source then returns.
+   before it completes other than with reason 1 or 2. The client closes the
+   new session and keeps the old one if it is still up. A failed move never
+   ends the run by itself: a refused contract version, `NoAssignment` or
+   `ProviderStatus` on the new session only fails the move. The one
+   exception is a refused credential, which ends the tunnel as
+   `CredentialRefused` after the tunnel came up: the client closes both
+   sessions, reports `down`, waits out the backoff, and reconnects with the
+   credential the source then returns.
 3. **Is cancelled** by a network change, which ends both sessions and
    reconnects at once.
 
@@ -476,8 +487,11 @@ is up. How the old session ends decides what follows:
 | Reason 2 | The move is abandoned: the client closes the new session and acts on reason 2 as [Ending a session](#ending-a-session) says |
 | Reason 3, reason 0, an unknown reason, no `SESSION_END`, or a reset | The move goes on. When it fails, or doesn't complete within 5 seconds of the old session's end, the client reports `down` and reconnects with backoff |
 
-A session that ends with reason 1 ends the run with `Replaced`, during a move
-or not, whichever of the two sessions it is.
+Reasons 1 and 2 mean the same on either session of a move. A session that
+ends with reason 1 ends the run with `Replaced`, during a move or not. A new
+session that ends with reason 2 before the move completes abandons the move
+as the old session's reason 2 does: the client closes the old session and
+acts on reason 2.
 
 ### Ending a session
 
@@ -654,7 +668,7 @@ MAY run against a scripted transport that meets the
 [transport interface](#transport-interface). The Session scenarios, and each
 transport's own, run against the real transport. The move scenarios
 (SESSION-01's move clause, SESSION-04 to SESSION-07 and SESSION-10 to
-SESSION-12) apply only to a transport that moves. The test provider can:
+SESSION-13) apply only to a transport that moves. The test provider can:
 
 - accept a configured token and VPC, and refuse others;
 - assign a configured prefix and advertise configured routes, and send a new
@@ -728,6 +742,7 @@ Each transport document lists what else its test provider can do.
 | SESSION-10 | During a move, the old session ending with reason 0, with no `SESSION_END`, or with a reset doesn't reconnect when the move completes within 5 seconds |
 | SESSION-11 | During a move, the old session ending with reason 2 abandons the move and acts as reason 2 |
 | SESSION-12 | A move whose new session is refused with a contract version, a 404, or no IPv6 prefix keeps the old session and the run, and a move whose new session refuses the credential closes both sessions, reports `down` with `CredentialRefused` and reconnects after the backoff |
+| SESSION-13 | During a move, the new session ending with reason 2 before the move completes closes the old session and acts as reason 2 |
 
 ### Devices
 

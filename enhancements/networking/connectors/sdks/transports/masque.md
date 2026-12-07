@@ -148,7 +148,7 @@ How MASQUE meets the contract's
 | 400 with `galactic-contract-versions` on the attempt's session | `IncompatibleContract(versions)` |
 | No IPv6 prefix within the wait on the attempt's session, or a network update with none | `NoAssignment` |
 | 400 without that header, 404 or 421 on the attempt's session; any other refusal on the last path, which is HTTP/2, or HTTP/3 when `http` is `h3` | `ProviderStatus(status)` |
-| A `SESSION_END` outside a move; during a move, one with reason 1 or 2 | `SessionEnded(reason)` |
+| A `SESSION_END` outside a move; during a move, one with reason 1 on either session, or with reason 2 on the old session or on the new one before the move completes | `SessionEnded(reason)` |
 | A failed connection on the last path, 30 seconds of silence, a malformed capsule, the session ending without a `SESSION_END` outside a move, a move that failed or didn't complete within 5 seconds after the old session ended, or a device that failed | `Transient(error)` |
 
 On a move's new session, every refusal but 401 and 403 fails the move and

@@ -234,7 +234,7 @@ speaks real CONNECT-IP over HTTP/3 and HTTP/2, and a test can change its
 behavior between steps: refuse HTTP/3, rotate its token, end a session with
 a reason.
 
-The contract lists 74 scenarios. Core, Credentials, Session and Devices are
+The contract lists 75 scenarios. Core, Credentials, Session and Devices are
 in the contract, and MASQUE is in its transport document. A release of the
 SDK requires a passing run against the contract version it claims.
 
@@ -254,6 +254,10 @@ SDK requires a passing run against the contract version it claims.
 - The SDK SHOULD also send its build version, as `galactic-sdk-version`, for
   diagnostics only. Compatibility depends on the contract version alone: a
   compatible client that omits its build version still connects.
+- While `0.1` clients remain, the provider SHOULD support both `0.1` and
+  `0.2`. Dropping `0.1` refuses those clients, which stop in `incompatible`,
+  so the provider keeps it until its session count by contract version shows
+  no `0.1` clients left.
 - Conformance scenarios MASQUE-23 to MASQUE-25 cover both outcomes.
 
 See the contract's [Contract version](contract.md#contract-version) section.
@@ -303,8 +307,10 @@ The conformance suite covers credential refusal, rotation and revocation.
 
 A faulty SDK release affects only the applications that upgrade to it, and an
 application can pin the previous version. A change in the provider that
-breaks the contract would affect every application at once, which is why
-provider changes must pass the conformance suite too.
+breaks the contract would affect every application at once. The conformance
+suite tests clients only, so it does not catch that. Provider-side checks,
+including that a `0.1` session gets no `SESSION_END` and a `0.2` session
+does, are not defined yet and are needed before the provider ships `0.2`.
 
 #### What specific metrics should inform a rollback?
 
