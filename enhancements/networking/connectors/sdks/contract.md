@@ -74,9 +74,9 @@ Version 0.3 is not compatible with 0.2 (see
 [Contract version](#contract-version)). It:
 
 - adds the [WireGuard transport](transports/wireguard.md), and the `tunnel`
-  field that chooses between it and MASQUE. MASQUE stays the default, and a
-  client configured as in 0.2 behaves as in 0.2;
-- adds `NoAssignment` for a WireGuard session that delivers no peer;
+  field that chooses between it and MASQUE, the default;
+- adds the `WIREGUARD_PEER` capsule, and `NoAssignment` for a WireGuard
+  session that delivers no peer;
 - adds WireGuard private keys to what the SDK never logs;
 - requires the Session scenarios to pass on every transport the SDK
   implements.
@@ -84,24 +84,31 @@ Version 0.3 is not compatible with 0.2 (see
 ## Changes from 0.1
 
 Version 0.2 is not compatible with 0.1 (see
-[Contract version](#contract-version)). It:
+[Contract version](#contract-version)). The contract is still below version
+1, so a new version may change any rule. Version 0.2:
 
 - separates Datum Connect from MASQUE. Signing in, the contract version,
-  refusals, the assigned network, network updates and the packet rules move
-  into this document, and MASQUE moves to
-  [transports/masque.md](transports/masque.md);
-- lists what a transport document has to define, in
-  [Transports](#transports);
-- adds the `SESSION_END` capsule, so the provider can say why it ended a
-  session, and a replaced session can be told apart from a dropped one;
-- defines when a move to a new session is complete, and that the old
-  session's end is part of the move whatever its reason;
-- gives MASQUE's keepalive and silence timers, and a value that turns the
-  move back to HTTP/3 off.
+  refusals, capsules, the assigned network, network updates and the packet
+  rules move into this document, and MASQUE moves to
+  [transports/masque.md](transports/masque.md). This document now lists what a
+  transport document has to define, in [Transports](#transports);
+- adds the `galactic-client-id` request header, which lets the provider tell
+  the client's own new session from another client's;
+- adds the `SESSION_END` capsule. The provider says why it ended a session,
+  and a replaced session ends the run with `Replaced` instead of
+  reconnecting;
+- defines [moves](#moves): when a move to a new session is complete, and what
+  ends one;
+- adds the 64 KiB capsule limit, and accepts every variable-length integer
+  encoding;
+- adds the Receive rule to the [packet rules](#packets), and counts dropped
+  received packets in `dropped`;
+- renames MASQUE's `transport` setting to `http`, gives MASQUE's keepalive and
+  silence timers, makes an `h3Retry` of 0 turn the move back to HTTP/3 off,
+  and gives the time HTTP/3 is skipped after it fails.
 
-A client configured as in 0.1 connects and forwards as it did in 0.1, and
-sends `0.2` as its contract version. Conformance scenarios keep their 0.1
-IDs, even where the rule they check moved to another document.
+Conformance scenarios keep their 0.1 IDs, even where the rule they check moved
+to another document.
 
 ## Object model
 
@@ -142,7 +149,7 @@ keeps the meaning each object has here.
 | `packetsOut`, `bytesOut` | Packets and bytes sent into the tunnel |
 | `packetsIn`, `bytesIn` | Packets and bytes delivered to the device |
 | `reconnects` | Tunnels that came up and later went down |
-| `dropped` | Device packets the client did not send, such as those from outside the assigned prefix or to destinations outside the routes |
+| `dropped` | Packets the client did not forward: device packets from outside the assigned prefix or to destinations outside the routes, and received packets to addresses outside the prefix |
 | `path` | The path of the current or last tunnel |
 
 Counters MUST NOT reset while the client exists.
@@ -156,7 +163,7 @@ idiomatic:
 |------|---------|-----------------|
 | `CredentialRefused` | The provider refused the credential | Refetch once, then `Revoked` if refused again |
 | `Revoked` | The credential stays refused | Terminal |
-| `Replaced` | Another session took over this client's identity | Terminal |
+| `Replaced` | Another client took over this connector | Terminal |
 | `IncompatibleContract` | The provider doesn't support the contract version the SDK meets. Carries the versions the provider supports | Terminal |
 | `NetworkChanged` | The client ended a tunnel because the host network changed | Reported with a `down` event, never terminal |
 | `NoAssignment` | The provider admitted the session but assigned no address, or no peer for a WireGuard session | Retried with backoff |
@@ -183,7 +190,7 @@ required part is missing or malformed.
 | `fallback` | Forwarding on a fallback path, such as MASQUE over HTTP/2 | No |
 | `down` | Not forwarding; waiting to reconnect, or idle | No |
 | `revoked` | The credential stays refused | Yes |
-| `replaced` | Another session took over | Yes |
+| `replaced` | Another client took over this connector | Yes |
 | `incompatible` | The provider doesn't support the SDK's contract version | Yes |
 
 The state names are part of the contract. The SDK MUST expose states with
@@ -219,7 +226,7 @@ No other failure ends the run. Each attempt:
 | The host network changed | Report `down` with `NetworkChanged`, reset the backoff, reconnect at once |
 | `CredentialRefused` before the tunnel came up, first time | Fetch the credential again. The same credential revokes. A different one is tried at once, without a backoff wait |
 | `CredentialRefused` before the tunnel came up, with a refetched credential | Report `revoked` and end the run with `Revoked` |
-| The provider ended the session because of its credential | As [Ending a session](#ending-a-session) describes for reason 2 |
+| The provider ended the session because of its credential, or another session of this client took over | As [Ending a session](#ending-a-session) describes for reasons 2 and 3 |
 | Anything else, including `CredentialRefused` after the tunnel came up | Report `down` with the error, wait out the backoff, reconnect |
 
 ### Backoff
@@ -308,8 +315,8 @@ The SDK MUST NOT log a credential, a grant, or an authorization header.
 
 ## Session
 
-Every tunnel runs inside a session: one HTTP Extended CONNECT request that
-signs in, states the contract version, and stays open for as long as the
+Every tunnel runs inside a session: one HTTP Extended CONNECT request, using
+the Capsule Protocol, that signs in, states the contract version, and stays open for as long as the
 tunnel runs. On it the provider assigns the network, updates it, and says why
 it ends the session. The tunnel ends when its session ends, except during a
 [move](#moves).
@@ -352,6 +359,7 @@ Every session request carries:
 | `authorization` | `Bearer <token>` |
 | `galactic-vpc` | `vpc` |
 | `galactic-contract-version` | The contract version the SDK meets, such as `0.3` |
+| `galactic-client-id` | A random identifier for this client: 16 random bytes in unpadded base64url, 22 characters. The client generates it when it is created and sends the same one on every session, so a new client gets a new one |
 | `galactic-sdk-version` | Optional. The SDK's build version, for diagnostics |
 
 The client fails the attempt when the provider does not support Extended
@@ -459,48 +467,55 @@ how long the provider may stay silent before the client ends the session.
 
 A transport may move a live tunnel to a new session within the same attempt,
 as MASQUE moves from HTTP/2 back to HTTP/3. A move starts when the client
-opens the new session, alongside the old one, and:
+opens the new session, alongside the old one. Because both sessions carry the
+same `galactic-client-id`, the provider admits the new one and ends the old
+one with reason 3 (see [Ending a session](#ending-a-session)).
 
-1. **Completes** when the new session has delivered its assigned network.
-   The client then forwards on the new session only, closes the old one, and
-   reports `up` or `fallback` on the new path. If the new network differs
-   from the old one, the event carries the new network and the packet rules
-   switch to it at once.
-2. **Fails** when the new session is refused or ends before it completes.
-   The client closes the new session and keeps the old one. A refused
-   credential leads to a reconnect with a fresh one.
+A move:
+
+1. **Completes** when the new session has delivered its network: the
+   assignment and the brief wait for routes, as on a new attempt. The client
+   then forwards on the new session only, closes the old one, and reports
+   `up` or `fallback` on the new path. If the new network differs from the
+   old one, the event carries the new network and the packet rules switch to
+   it at once.
+2. **Fails** when the new session is refused or ends before it completes. The
+   client closes the new session and keeps the old one if it is still up. A
+   refused credential ends the tunnel, and the client follows the refusal
+   table's row for a credential refused before the tunnel came up.
 3. **Is cancelled** by a network change, which ends both sessions and
    reconnects at once.
 
 Until a move completes, the client forwards on whichever of the two sessions
-is still up. The provider keeps one session per connector, so admitting the
-new session ends the old one. The client treats that end, whatever reason it
-carries, as part of the move. When the old session has ended and the move
-fails, or doesn't complete within 5 seconds of the old session's end, the
-client reports `down` and reconnects with backoff.
+is up. When the old session has ended and the move fails, or doesn't complete
+within 5 seconds of the old session's end, the client reports `down` and
+reconnects with backoff.
 
-A real takeover during a move still ends the run: the provider then ends the
-new session with reason 1.
+A session that ends with reason 1 ends the run with `Replaced`, during a move
+or not, whichever of the two sessions it is.
 
 ### Ending a session
 
-The provider keeps one session per connector: admitting a new session ends the
-old one.
+The provider keeps one session per connector. When it admits a new session,
+it ends the old one: with reason 3 when both carry the same
+`galactic-client-id`, and with reason 1 when they don't.
 
 Before it ends a session on purpose, the provider sends a `SESSION_END`
-capsule whose value is one variable-length integer, the reason, and then
-closes the request stream. The client acts on the capsule when it arrives,
-whether the stream then closes cleanly or is reset:
+capsule and then closes the request stream cleanly. It never resets the
+stream after sending one. The capsule's value starts with one
+variable-length integer, the reason. Bytes after it are ignored, so a later
+version can add fields.
 
 | Reason | Meaning | Client action |
 |--------|---------|---------------|
 | 0, or one the client doesn't know | No reason given | Report `down`, reconnect with backoff |
-| 1 | Another session took over this connector | Report `replaced` and end the run with `Replaced` |
-| 2 | The credential expired or was retired | Report `down` and fetch the credential again. A different credential reconnects at once; the same one reconnects after the backoff wait. The [refusal rules](#refusals) then apply to the new attempt |
+| 1 | Another client took over this connector | Report `replaced` and end the run with `Replaced` |
+| 2 | The credential expired or was retired | Report `down` with `CredentialRefused` and fetch the credential again. When the session had reached `up` and the credential is a different one, reconnect at once; otherwise reconnect after the backoff wait. The [refusal rules](#refusals) then apply to the new attempt |
+| 3 | A newer session of this client took over | During a [move](#moves), part of the move. Otherwise report `down` and reconnect with backoff |
 
-A session that ends without a `SESSION_END` capsule, or with one whose value
-is empty or holds more than one integer, ends with no reason given. During a
-move, the old session's end follows [Moves](#moves) instead of this table.
+A session that ends without a `SESSION_END` capsule, or with an empty one, ends
+with no reason given. So does a session whose capsule was lost because the
+stream was reset.
 
 ## Packets
 
@@ -513,15 +528,18 @@ Every transport applies these rules to the packets it carries:
 - **Too big.** A packet larger than the path can carry is not sent. The
   client answers it with an ICMPv6 Packet Too Big, reporting an MTU of 1280,
   delivered back to the device.
-- **Receive.** The client delivers only IPv6 packets whose destination is
-  inside the assigned prefix, and drops the rest.
+- **Receive.** The client delivers to the device only IPv6 packets whose
+  destination is inside the assigned prefix, and counts the rest as
+  `dropped`.
 
 Dropping a packet never ends the session. A transport document may add rules,
 such as MASQUE's hop-limit rule.
 
 ## Transports
 
-A transport document defines, for its protocol:
+A transport's session is an HTTP Extended CONNECT request that uses the
+Capsule Protocol and follows [Session](#session). A transport document
+defines, for its protocol:
 
 - its `tunnel` value, its configuration fields, their defaults, and which
   values are `InvalidConfig`;
@@ -532,7 +550,8 @@ A transport document defines, for its protocol:
 - its paths, the `Path.transport` value of each, which one is preferred, and
   when the client falls back or [moves](#moves) between them;
 - any rows it adds to [Refusals](#refusals), and any capsules it adds;
-- how it keeps a session alive and when it treats the provider as silent;
+- how it keeps a session alive and when it treats the provider as silent,
+  and how a test shortens those timers;
 - any packet rules it adds to [Packets](#packets);
 - its conformance scenarios.
 
@@ -639,13 +658,15 @@ Each transport document lists what else its test provider can do.
 
 | ID | Scenario |
 |----|----------|
-| SESSION-01 | A session ended with reason 1 reports `replaced` and ends the run with `Replaced`, whether its stream then closes cleanly or is reset |
-| SESSION-02 | A session ended with reason 2 fetches the credential again: a different one reconnects at once, the same one after the backoff wait |
-| SESSION-03 | A session ended with reason 0, an unknown reason, a malformed `SESSION_END` or no `SESSION_END` reports `down` and reconnects with backoff |
-| SESSION-04 | During a move, the old session's end, with any reason, neither ends the run nor reconnects when the move completes, including on a tunnel that carries no packets |
-| SESSION-05 | A move whose new session fails or doesn't complete within 5 seconds of the old session's end reconnects with backoff and never reports `replaced` |
+| SESSION-01 | A session ended with reason 1 reports `replaced` and ends the run with `Replaced`, also when it is either session of a move |
+| SESSION-02 | A session ended with reason 2 reports `down` with `CredentialRefused` and fetches the credential again: after `up`, a different credential reconnects at once; the same credential, or a session that never reached `up`, waits out the backoff |
+| SESSION-03 | A session ended with reason 0, an unknown reason, an empty `SESSION_END`, no `SESSION_END`, or a reset reports `down` and reconnects with backoff, and bytes after the reason are ignored |
+| SESSION-04 | During a move, the old session's end with reason 3 neither ends the run nor reconnects when the move completes, including on a tunnel that carries no packets |
+| SESSION-05 | A move whose new session fails, or doesn't complete within 5 seconds of the old session's end, reconnects with backoff |
 | SESSION-06 | A move that completes with a different network reports it, and the packet rules switch to it at once |
 | SESSION-07 | A network change during a move ends both sessions and reconnects at once |
+| SESSION-08 | Every session of a client carries the same `galactic-client-id`, and a new client sends a different one |
+| SESSION-09 | A session ended with reason 3 outside a move reports `down` and reconnects with backoff |
 
 ### Devices
 
