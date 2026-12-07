@@ -639,9 +639,9 @@ credentials, grants or authorization headers, at any level.
 The SDK conforms when it passes every scenario in this document and in each
 transport document it implements. The Core, Credentials and Devices scenarios
 MAY run against a scripted transport that meets the
-[transport interface](#transport-interface); the Session scenarios and each
-transport's own run against the real transport and its test provider. The scenarios run against a test provider
-that can:
+[transport interface](#transport-interface). The Session scenarios, and each
+transport's own, run against the real transport and a test provider that
+can:
 
 - accept a configured token and VPC, and refuse others;
 - assign a configured prefix and advertise configured routes, and send a new
