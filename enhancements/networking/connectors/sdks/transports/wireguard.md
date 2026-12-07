@@ -24,6 +24,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 - [Bringing the tunnel up](#bringing-the-tunnel-up)
 - [Keeping it up](#keeping-it-up)
 - [Packets](#packets)
+- [The transport interface](#the-transport-interface)
 - [Conformance](#conformance)
 - [Open questions](#open-questions)
 
@@ -140,6 +141,30 @@ the hop limit; the provider forwards as a router does.
 
 The WireGuard transport uses the contract's device modes. It does not create
 a WireGuard interface in the host's kernel.
+
+## The transport interface
+
+How WireGuard meets the contract's
+[transport interface](../contract.md#transport-interface):
+
+- **Run.** A run generates a key pair, opens the session, waits for the
+  network and the peer, and brings WireGuard up. It has one path and never
+  falls back or moves.
+- **Up.** The run reports `up` with path `wg` once the first handshake has
+  completed, and again after each network update. A switch to a new peer
+  reports nothing.
+- **Across runs.** The transport keeps nothing; every run starts with a new
+  key pair.
+
+| Way the run ends | Outcome |
+|------------------|---------|
+| 401 or 403 | `CredentialRefused` |
+| 400 with `galactic-contract-versions` | `IncompatibleContract(versions)` |
+| No IPv6 prefix or no peer within the wait, or a network update with no prefix | `NoAssignment` |
+| 400 without that header, 404, 421 or 501 | `ProviderStatus(status)` |
+| A `SESSION_END` | `SessionEnded(reason)` |
+| The device failed | `Device` |
+| A failed connection, no handshake within `handshakeTimeout`, 75 seconds without an authenticated WireGuard packet, 30 seconds of silence on the session's connection, a malformed capsule, or the session ending without a `SESSION_END` | `Transient(error)` |
 
 ## Conformance
 

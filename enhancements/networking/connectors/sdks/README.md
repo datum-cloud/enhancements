@@ -176,6 +176,9 @@ then adopts it. The contract covers:
   the contract version it carries, how refusals map to errors, how the
   assigned network is built, moves between sessions, why the provider ended
   a session, and the packet rules;
+- the transport interface between the client's core and a transport, so
+  each SDK separates them the same way and the core can be tested against a
+  scripted transport;
 - what each transport has to define, and two transports in their own
   documents, which an application chooses between: the
   [MASQUE transport](transports/masque.md), CONNECT-IP over HTTP/3 with the

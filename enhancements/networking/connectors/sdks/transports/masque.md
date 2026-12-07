@@ -26,6 +26,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 - [Keeping a session alive](#keeping-a-session-alive)
 - [Packets](#packets)
 - [Fallback and moving back to HTTP/3](#fallback-and-moving-back-to-http3)
+- [The transport interface](#the-transport-interface)
 - [Conformance](#conformance)
 
 ## Configuration
@@ -119,6 +120,31 @@ With `http` set to `auto`:
 
 With `http` set to `h3` or `h2`, or `h3Retry` set to 0, the client never
 moves between HTTP versions.
+
+## The transport interface
+
+How MASQUE meets the contract's
+[transport interface](../contract.md#transport-interface):
+
+- **Run.** A run opens a CONNECT-IP session on HTTP/3, or on HTTP/2 when
+  HTTP/3 fails or is being skipped, as
+  [Fallback and moving back to HTTP/3](#fallback-and-moving-back-to-http3)
+  says. Falling back and moving back happen inside the run.
+- **Up.** The run reports `up` with path `h3` or `h2` once the session has
+  delivered its network, again after each network update, and again after a
+  move back to HTTP/3 completes.
+- **Across runs.** The transport remembers that HTTP/3 is being skipped, and
+  the current wait between moves back.
+
+| Way the run ends | Outcome |
+|------------------|---------|
+| 401 or 403, on the attempt's session or on a move's new session | `CredentialRefused` |
+| 400 with `galactic-contract-versions` | `IncompatibleContract(versions)` |
+| No IPv6 prefix within the wait, or a network update with none | `NoAssignment` |
+| 400 without that header, 404 or 421; or, with `http` set to `h3`, any refusal over HTTP/3 | `ProviderStatus(status)` |
+| A `SESSION_END` with reason 0, 1 or 2, or with reason 3 outside a move | `SessionEnded(reason)` |
+| The device failed | `Device` |
+| A failed connection on the last path, 30 seconds of silence, a malformed capsule, the session ending without a `SESSION_END`, or a move that failed after the old session ended | `Transient(error)` |
 
 ## Conformance
 
