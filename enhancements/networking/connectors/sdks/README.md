@@ -79,7 +79,8 @@ who support them, depend on that behavior being written down and tested.
 
 ### Non-Goals
 
-- Tunnel protocols other than MASQUE CONNECT-IP.
+- Tunnel protocols other than MASQUE CONNECT-IP. The contract keeps MASQUE in
+  its own transport document so that another protocol can be added beside it.
 - How the SDK is built, packaged and published.
 - A connection profile fetched from Datum's API. The SDK takes an endpoint, a
   VPC and a credential. A profile API belongs to the Connections service and
@@ -170,10 +171,13 @@ then adopts it. The contract covers:
   refused credential once before giving up, network changes, and how events
   reach a slow reader;
 - credential types, credential sources, and the grant format;
-- the MASQUE tunnel on the wire: the request and the contract version it
-  carries, how refusals map to errors, how
-  the assigned network is built, packet rules, and HTTP/2 fallback with the
-  move back to HTTP/3;
+- the session every tunnel runs in, whatever its protocol: the request and
+  the contract version it carries, how refusals map to errors, how the
+  assigned network is built, moves between sessions, why the provider ended
+  a session, and the packet rules;
+- what each transport has to define, and, in its own document, the
+  [MASQUE transport](transports/masque.md): CONNECT-IP over HTTP/3, the
+  HTTP/2 fallback and the move back to HTTP/3;
 - device modes, applying the network to the host, and logging rules;
 - the conformance scenarios the SDK must pass.
 
@@ -224,11 +228,12 @@ there.
 
 The suite is a test provider plus the contract's scenarios. The provider
 speaks real CONNECT-IP over HTTP/3 and HTTP/2, and a test can change its
-behavior between steps: refuse HTTP/3, rotate its token, end a session.
+behavior between steps: refuse HTTP/3, rotate its token, end a session with
+a reason.
 
-The contract lists 60 scenarios, grouped as Core, Credentials, MASQUE and
-Devices. A release of the SDK requires a passing run against the contract
-version it claims.
+The contract lists 67 scenarios. Core, Credentials, Session and Devices are
+in the contract, and MASQUE is in its transport document. A release of the
+SDK requires a passing run against the contract version it claims.
 
 ### Versioning
 
@@ -435,6 +440,10 @@ client bug from a provider problem.
 - 2026-12-02: SDK contract drafted, and this enhancement opened as
   `provisional`. The SDK sends its contract version when it connects, and an
   unsupported version is refused with a compatibility error.
+- 2026-12-07: Contract version 0.2 separates Datum Connect from MASQUE. The
+  session, refusals, assigned network and packet rules stay in the contract,
+  and MASQUE moves to its own transport document. The provider can now say
+  why it ended a session, which settles how a replaced session is reported.
 
 ## Drawbacks
 

@@ -1,12 +1,24 @@
 # Datum Connect SDK contract
 
-**Status:** draft, contract version 0.1.
+**Status:** draft, contract version 0.2.
 
 This document defines what the Datum Connect SDK does: the objects it
 exposes, the client's states and how it moves between them, how it handles
-credentials, and how it behaves on the wire. It describes behavior, not how
-the SDK achieves it. The SDK conforms to this contract and proves it with the
-scenarios in [Conformance](#conformance).
+credentials, and how a session with the provider behaves, whatever protocol
+carries the tunnel. It describes behavior, not how the SDK achieves it. The
+SDK conforms to this contract and proves it with the scenarios in
+[Conformance](#conformance).
+
+Each tunnel protocol, a **transport**, is defined in its own document under
+[`transports/`](transports/). This version defines one:
+
+| Transport | Document |
+|-----------|----------|
+| MASQUE CONNECT-IP over HTTP/3 and HTTP/2 | [transports/masque.md](transports/masque.md) |
+
+One contract version covers this document and every transport document. A
+change to any of them that an existing SDK release would fail is a new
+version of the whole contract.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 [RFC 2119](https://datatracker.ietf.org/doc/html/rfc2119).
@@ -14,10 +26,13 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 ## Contents
 
 - [Scope](#scope)
+- [Changes from 0.1](#changes-from-01)
 - [Object model](#object-model)
 - [Client lifecycle](#client-lifecycle)
 - [Credentials](#credentials)
-- [MASQUE](#masque)
+- [Session](#session)
+- [Packets](#packets)
+- [Transports](#transports)
 - [Devices](#devices)
 - [Applying the network](#applying-the-network)
 - [Logging](#logging)
@@ -30,20 +45,44 @@ The SDK connects one application or device to one Datum Galactic VPC (gVPC)
 from outside Datum's platform. It keeps a tunnel up, reports the network the
 provider assigns, and moves IP packets between the tunnel and a device.
 
-The contract has three parts:
+The contract has these parts:
 
-| Part | What it covers |
-|------|----------------|
-| Core | The client, its states and events, reconnects, credentials |
-| MASQUE | The CONNECT-IP tunnel over HTTP/3 and HTTP/2 |
-| Device modes | Where packets come from and go to |
+| Part | Where | What it covers |
+|------|-------|----------------|
+| Core | This document | The client, its states and events, reconnects, credentials |
+| Session | This document | Signing in, the contract version, refusals, the assigned network, moves and how a session ends, for every transport |
+| Packets | This document | The rules every transport applies to the packets it carries |
+| Transports | [`transports/`](transports/) | How each protocol opens a session, carries packets and keeps them alive |
+| Device modes | This document | Where packets come from and go to |
 
 Configuring the host's network ([Applying the network](#applying-the-network))
 is optional and platform-specific.
 
-Out of scope for this version: tunnel protocols other than MASQUE, a
-connection profile fetched from Datum's API, IPv4, and DNS servers assigned by
-the provider. A userspace mode is an [open question](#open-questions).
+Out of scope for this version: transports other than MASQUE, a connection
+profile fetched from Datum's API, IPv4, and DNS servers assigned by the
+provider. A userspace mode is an [open question](#open-questions).
+
+## Changes from 0.1
+
+Version 0.2 is not compatible with 0.1 (see
+[Contract version](#contract-version)). It:
+
+- separates Datum Connect from MASQUE. Signing in, the contract version,
+  refusals, the assigned network, network updates and the packet rules move
+  into this document, and MASQUE moves to
+  [transports/masque.md](transports/masque.md);
+- lists what a transport document has to define, in
+  [Transports](#transports);
+- adds the `SESSION_END` capsule, so the provider can say why it ended a
+  session, and a replaced session can be told apart from a dropped one;
+- defines when a move to a new session is complete, and that the old
+  session's end is part of the move whatever its reason;
+- gives MASQUE's keepalive and silence timers, and a value that turns the
+  move back to HTTP/3 off.
+
+A client configured as in 0.1 connects and forwards as it did in 0.1, and
+sends `0.2` as its contract version. Conformance scenarios keep their 0.1
+IDs, even where the rule they check moved to another document.
 
 ## Object model
 
@@ -53,7 +92,7 @@ keeps the meaning each object has here.
 | Object | What it is |
 |--------|------------|
 | **Client** | Keeps one tunnel up. Owns the states, reconnects and credential refetches. |
-| **Credential** | What the client authenticates with: a bearer token. |
+| **Credential** | What the client authenticates a session with: a bearer token. |
 | **Credential source** | Supplies a credential for every connection attempt. |
 | **Device** | The host side of the tunnel: where packets come from and go to. |
 | **Network** | What the provider assigned: prefix, address, routes, MTU. |
@@ -74,8 +113,8 @@ keeps the meaning each object has here.
 
 | Field | Meaning |
 |-------|---------|
-| `transport` | `"h3"` or `"h2"` |
-| `fallback` | True when the preferred path failed, or was skipped, and this one was used instead |
+| `transport` | The path within the transport, with values the transport document defines, such as `"h3"` and `"h2"` for MASQUE |
+| `fallback` | True when the transport's preferred path failed, or was skipped, and this one was used instead. A client configured for one path only never reports a fallback |
 
 ### Stats
 
@@ -101,8 +140,8 @@ idiomatic:
 | `Replaced` | Another session took over this client's identity | Terminal |
 | `IncompatibleContract` | The provider doesn't support the contract version the SDK meets. Carries the versions the provider supports | Terminal |
 | `NetworkChanged` | The client ended a tunnel because the host network changed | Reported with a `down` event, never terminal |
-| `NoAssignment` | The provider admitted the request but assigned no address | Retried with backoff |
-| `ProviderStatus` | The provider refused the request, with its HTTP status | See [Refusals](#refusals) |
+| `NoAssignment` | The provider admitted the session but assigned no address | Retried with backoff |
+| `ProviderStatus` | The provider refused the session, with its HTTP status | See [Refusals](#refusals) |
 | `InvalidConfig` | The configuration is incomplete or malformed | Reported when the client is created, never retried |
 
 Every other failure is transient: the client retries it with backoff.
@@ -111,9 +150,10 @@ Every other failure is transient: the client retries it with backoff.
 
 ### Creating a client
 
-A client is created from its tunnel configuration, a credential source, and
-optionally a backoff policy and a logger. Creating it MUST fail with
-`InvalidConfig` when a required part is missing or malformed.
+A client is created from its configuration (see
+[Configuration](#configuration)), a credential source, and optionally a
+backoff policy and a logger. Creating it MUST fail with `InvalidConfig` when a
+required part is missing or malformed.
 
 ### States
 
@@ -148,10 +188,10 @@ No other failure ends the run. Each attempt:
 1. reports `connecting`;
 2. takes a credential, from the source or a pending refetch; a source that
    fails, or returns nothing, is a transient failure;
-3. opens the tunnel;
+3. opens a session and its tunnel;
 4. reports `up` or `fallback`, with the network and path, each time the
-   tunnel comes up, including when it moves from a fallback path back to the
-   preferred one within the same attempt;
+   tunnel comes up, including when it [moves](#moves) to the preferred path
+   within the same attempt;
 5. when the tunnel ends, decides what follows:
 
 | Outcome | Client action |
@@ -160,6 +200,7 @@ No other failure ends the run. Each attempt:
 | The host network changed | Report `down` with `NetworkChanged`, reset the backoff, reconnect at once |
 | `CredentialRefused` before the tunnel came up, first time | Fetch the credential again. The same credential revokes. A different one is tried at once, without a backoff wait |
 | `CredentialRefused` before the tunnel came up, with a refetched credential | Report `revoked` and end the run with `Revoked` |
+| The provider ended the session because of its credential | As [Ending a session](#ending-a-session) describes for reason 2 |
 | Anything else, including `CredentialRefused` after the tunnel came up | Report `down` with the error, wait out the backoff, reconnect |
 
 ### Backoff
@@ -200,18 +241,19 @@ The caller can read, at any time and from any thread:
 ### Network changes
 
 The caller tells the client when the host's network changes, such as Wi-Fi to
-cellular. The client then ends any tunnel that is running or being set up, or
-any backoff wait, and reconnects at once, without ending the run. Telling it
-never blocks, is safe from any thread, and has no effect while the client is
-not running. Several changes reported before the client acts count as one.
+cellular. The client then ends any tunnel that is running or being set up, any
+[move](#moves) in progress, or any backoff wait, and reconnects at once,
+without ending the run. Telling it never blocks, is safe from any thread, and
+has no effect while the client is not running. Several changes reported
+before the client acts count as one.
 
 ## Credentials
 
 ### Bearer token
 
-The MASQUE tunnel authenticates with a bearer token. Two credentials are the
-same when their tokens are equal; that equality is how the client tells a
-rotated credential from the one that was just refused.
+A session authenticates with a bearer token, whatever its transport. Two
+credentials are the same when their tokens are equal; that equality is how
+the client tells a rotated credential from the one that was just refused.
 
 ### Sources
 
@@ -245,15 +287,16 @@ application take the VPC from the grant.
 
 The SDK MUST NOT log a credential, a grant, or an authorization header.
 
-## MASQUE
+## Session
 
-The client speaks CONNECT-IP
-([RFC 9484](https://datatracker.ietf.org/doc/rfc9484/)) to the provider over
-HTTP/3 ([RFC 9220](https://datatracker.ietf.org/doc/rfc9220/) Extended
-CONNECT, with HTTP Datagrams from
-[RFC 9297](https://datatracker.ietf.org/doc/rfc9297/)) and, as a fallback,
-over HTTP/2 ([RFC 8441](https://datatracker.ietf.org/doc/rfc8441/) Extended
-CONNECT, with DATAGRAM capsules).
+Every tunnel runs inside a session: one HTTP Extended CONNECT request that
+signs in, states the contract version, and stays open for as long as the
+tunnel runs. On it the provider assigns the network, updates it, and says why
+it ends the session. The tunnel ends when its session ends, except during a
+[move](#moves).
+
+The transport document says which protocol the request names, which HTTP
+versions it uses, and whether packets travel on the session itself.
 
 ### Configuration
 
@@ -264,8 +307,8 @@ CONNECT, with DATAGRAM capsules).
 | `endpoint` | Where to connect, when it differs from `authority` |
 | `serverName` | The TLS server name to verify, when it differs from the authority's host |
 | `rootCAs` | Certificates that verify the provider, when not the system's |
-| `transport` | `auto` (the default) tries HTTP/3 and falls back to HTTP/2; `h3` or `h2` use one transport only |
-| `h3Retry` | How long a tunnel on HTTP/2 waits before trying to move back to HTTP/3, or off |
+
+Each transport document adds its own fields.
 
 The SDK MAY offer a way to skip certificate verification for testing. It
 SHOULD make that hard to enable by accident.
@@ -274,24 +317,23 @@ The client uses TLS 1.3 or later and verifies the provider's certificate.
 
 ### The request
 
-The client opens the tunnel with one Extended CONNECT request:
+Every session request carries:
 
 | Field | Value |
 |-------|-------|
 | `:method` | `CONNECT` |
-| `:protocol` | `connect-ip` |
+| `:protocol` | Defined by the transport |
 | `:scheme` | `https` |
 | `:authority` | `authority` |
-| `:path` | `/.well-known/masque/ip/*/*/` |
+| `:path` | Defined by the transport |
 | `capsule-protocol` | `?1` |
 | `authorization` | `Bearer <token>` |
 | `galactic-vpc` | `vpc` |
-| `galactic-contract-version` | The contract version the SDK meets, such as `0.1` |
+| `galactic-contract-version` | The contract version the SDK meets, such as `0.2` |
 | `galactic-sdk-version` | Optional. The SDK's build version, for diagnostics |
 
 The client fails the attempt when the provider does not support Extended
-CONNECT and, over HTTP/3, HTTP Datagrams. It keeps an idle session alive and
-ends a session when the provider goes silent.
+CONNECT, or anything else the transport requires of it.
 
 ### Contract version
 
@@ -304,6 +346,9 @@ version 0, each minor version counts as a major version: `0.1` and `0.2` are
 not compatible. A request without a version, or with one the provider doesn't
 support, is refused as described in [Refusals](#refusals).
 
+While clients meeting `0.1` remain, the provider SHOULD support both versions,
+and sends `SESSION_END` only on sessions whose request carried `0.2`.
+
 `galactic-sdk-version` names the SDK build, such as a release tag, so the
 provider can count and diagnose sessions by build. The SDK SHOULD send it. The
 provider MUST NOT refuse a request because it is missing or because of its
@@ -315,21 +360,46 @@ value: compatibility is decided by the contract version alone.
 |-------------------|---------|---------------|
 | 401 | The credential expired | `CredentialRefused` |
 | 403 | The credential was rotated, disabled or retired, or the VPC doesn't match | `CredentialRefused` |
-| 400 with a `galactic-contract-versions` header | The provider doesn't support the request's contract version. The header lists the versions it supports, comma-separated | `IncompatibleContract`, carrying the supported versions, without trying the other transport |
-| 400 without that header, 404, 421 | A configuration problem | End the attempt without trying the other transport |
-| 503 over HTTP/3 | The provider refuses HTTP/3 on this path | Fall back to HTTP/2 |
-| Any other refusal, or a connection failure | | Fall back to HTTP/2 when allowed, otherwise end the attempt |
+| 400 with a `galactic-contract-versions` header | The provider doesn't support the request's contract version. The header lists the versions it supports, comma-separated | `IncompatibleContract`, carrying the supported versions, without trying another path |
+| 400 without that header, 404, 421 | A configuration problem | `ProviderStatus`. End the attempt without trying another path |
+| Any other refusal, or a connection failure | | As the transport document says: try its next path when it has one and is allowed to, otherwise end the attempt |
+
+A transport document may add rows, such as a status that sends the client to
+its next path.
+
+### Capsules
+
+Sessions use the Capsule Protocol of
+[RFC 9297](https://datatracker.ietf.org/doc/rfc9297/):
+
+- A capsule's type and length are variable-length integers, in any of their
+  encodings. The client accepts capsules up to 64 KiB; a longer one is
+  malformed.
+- The client ignores capsule types it doesn't know.
+- A malformed capsule ends the session, and the client reconnects with
+  backoff.
+
+Datum's own capsule types are larger than `0x3fffffff`, so they are sent as
+8-byte variable-length integers. This version defines one:
+
+| Capsule | Type |
+|---------|------|
+| `SESSION_END` | `0x67616c02` |
+
+For example, a `SESSION_END` with reason 1 is the bytes
+`c0 00 00 00 67 61 6c 02 01 01`: the type, a length of 1, and the reason.
 
 ### The assigned network
 
-Once the provider admits the request:
+Once the provider admits the session:
 
-1. It assigns the client a prefix with an `ADDRESS_ASSIGN` capsule. The client
-   uses the first IPv6 prefix and ignores IPv4 ones. No IPv6 prefix within a
+1. It assigns the client a prefix with an `ADDRESS_ASSIGN` capsule
+   ([RFC 9484](https://datatracker.ietf.org/doc/rfc9484/)). The client uses
+   the first IPv6 prefix and ignores IPv4 ones. No IPv6 prefix within a
    bounded wait is `NoAssignment`.
 2. It advertises the reachable destinations with a `ROUTE_ADVERTISEMENT`
-   capsule. The client waits briefly for it; a network without routes is
-   valid.
+   capsule (RFC 9484). The client waits briefly for it; a network without
+   routes is valid.
 3. The client turns each advertised IPv6 range into the smallest set of
    prefixes that covers it exactly, and ignores IPv4 ranges. It drops the IP
    protocol of each range: a route table can't express it, and the provider
@@ -343,55 +413,105 @@ For example, an assignment of `2001:db8:1::/96` gives the address
 
 ### Network updates
 
-RFC 9484 lets the provider send `ADDRESS_ASSIGN` and `ROUTE_ADVERTISEMENT`
-capsules again during a session. The client builds the network from them by
-the same rules and, when the result differs from the current network:
+The provider may send `ADDRESS_ASSIGN` and `ROUTE_ADVERTISEMENT` capsules
+again during a session. The client builds the network from them by the same
+rules and, when the result differs from the current network:
 
 - reports its current state again, `up` or `fallback`, with the new network,
   without a reconnect;
-- updates the network snapshot, and applies the source and destination rules
-  in [Packets](#packets) to the new network at once.
+- updates the network snapshot, and applies the [packet rules](#packets) to
+  the new network at once.
 
 An update that assigns no IPv6 prefix ends the session, and the client
 reconnects.
 
-### Packets
+### Keeping a session alive
 
-- **Context.** IP packets travel as HTTP Datagrams on context ID 0. The client
-  drops datagrams on any other context, such as the provider's MTU probes.
+The transport document says how the client keeps an idle session alive and
+how long the provider may stay silent before the client ends the session.
+
+### Moves
+
+A transport may move a live tunnel to a new session within the same attempt,
+as MASQUE moves from HTTP/2 back to HTTP/3. A move starts when the client
+opens the new session, alongside the old one, and:
+
+1. **Completes** when the new session has delivered its assigned network.
+   The client then forwards on the new session only, closes the old one, and
+   reports `up` or `fallback` on the new path. If the new network differs
+   from the old one, the event carries the new network and the packet rules
+   switch to it at once.
+2. **Fails** when the new session is refused or ends before it completes.
+   The client closes the new session and keeps the old one. A refused
+   credential leads to a reconnect with a fresh one.
+3. **Is cancelled** by a network change, which ends both sessions and
+   reconnects at once.
+
+Until a move completes, the client forwards on whichever of the two sessions
+is still up. The provider keeps one session per connector, so admitting the
+new session ends the old one. The client treats that end, whatever reason it
+carries, as part of the move. When the old session has ended and the move
+fails, or doesn't complete within 5 seconds of the old session's end, the
+client reports `down` and reconnects with backoff.
+
+A real takeover during a move still ends the run: the provider then ends the
+new session with reason 1.
+
+### Ending a session
+
+The provider keeps one session per connector: admitting a new session ends the
+old one.
+
+Before it ends a session on purpose, the provider sends a `SESSION_END`
+capsule whose value is one variable-length integer, the reason, and then
+closes the request stream. The client acts on the capsule when it arrives,
+whether the stream then closes cleanly or is reset:
+
+| Reason | Meaning | Client action |
+|--------|---------|---------------|
+| 0, or one the client doesn't know | No reason given | Report `down`, reconnect with backoff |
+| 1 | Another session took over this connector | Report `replaced` and end the run with `Replaced` |
+| 2 | The credential expired or was retired | Report `down` and fetch the credential again. A different credential reconnects at once; the same one reconnects after the backoff wait. The [refusal rules](#refusals) then apply to the new attempt |
+
+A session that ends without a `SESSION_END` capsule, or with one whose value
+is empty or holds more than one integer, ends with no reason given. During a
+move, the old session's end follows [Moves](#moves) instead of this table.
+
+## Packets
+
+Every transport applies these rules to the packets it carries:
+
 - **Source.** The client sends only IPv6 packets whose source is inside the
   assigned prefix, and counts the rest as `dropped`.
 - **Destination.** The client sends only packets whose destination is inside
-  one of the network's routes, and counts the rest as `dropped`. Both
-  transports apply this rule.
-- **Hop limit.** As RFC 9484 section 4.3 requires, the client decrements each
-  packet's hop limit and drops a packet whose hop limit would reach zero.
+  one of the network's routes, and counts the rest as `dropped`.
 - **Too big.** A packet larger than the path can carry is not sent. The
   client answers it with an ICMPv6 Packet Too Big, reporting an MTU of 1280,
   delivered back to the device.
-- **Capsules.** The client ignores capsule types it doesn't know. A malformed
-  capsule ends the session.
+- **Receive.** The client delivers only IPv6 packets whose destination is
+  inside the assigned prefix, and drops the rest.
 
-Dropping a packet never ends the session.
+Dropping a packet never ends the session. A transport document may add rules,
+such as MASQUE's hop-limit rule.
 
-### Fallback and moving back to HTTP/3
+## Transports
 
-With `transport` set to `auto`:
+A transport document defines, for its protocol:
 
-1. Each attempt tries HTTP/3 first, then HTTP/2. After HTTP/3 fails, the
-   client skips it for a while, across reconnects, and goes straight to
-   HTTP/2.
-2. A tunnel on HTTP/2 tries HTTP/3 again after `h3Retry`, 30 seconds by
-   default, alongside the running HTTP/2 session.
-3. If the provider admits the HTTP/3 session, the client moves the tunnel
-   onto it without a reconnect, keeps the same address, closes the HTTP/2
-   session, and reports `up` on HTTP/3.
-4. If HTTP/3 refuses the credential, the client reconnects with a fresh one.
-5. If HTTP/3 fails otherwise, the client stays on HTTP/2 and doubles the
-   wait, up to 15 minutes, before trying again.
-6. The provider allows one session per connector, so it ends the HTTP/2
-   session when it admits the HTTP/3 one. If the move then doesn't complete
-   promptly, the client reconnects.
+- its configuration fields, their defaults, and which values are
+  `InvalidConfig`;
+- the `:protocol` and `:path` of its session request, and the HTTP versions
+  it uses;
+- how packets travel: on the session, or on a separate channel the session
+  sets up;
+- its paths, the `Path.transport` value of each, which one is preferred, and
+  when the client falls back or [moves](#moves) between them;
+- any rows it adds to [Refusals](#refusals), and any capsules it adds;
+- how it keeps a session alive and when it treats the provider as silent;
+- any packet rules it adds to [Packets](#packets);
+- its conformance scenarios.
+
+A transport document MUST NOT change a rule in this document.
 
 ## Devices
 
@@ -428,20 +548,23 @@ credentials, grants or authorization headers, at any level.
 
 ## Conformance
 
-The SDK conforms when it passes every scenario. The scenarios run against a
-test provider that can:
+The SDK conforms when it passes every scenario in this document and in each
+transport document it implements. The scenarios run against a test provider
+that can:
 
 - accept a configured token and VPC, and refuse others;
 - assign a configured prefix and advertise configured routes, and send a new
   assignment or new routes during a session;
 - answer the packets a client sends;
-- leave HTTP/3 unanswered, or refuse it with a given status;
 - rotate its token, so open sessions stay and new ones need the new token;
-- end the open session, as it does when a grant expires;
+- end the open session, with or without a `SESSION_END` reason, and with a
+  clean close or a reset;
 - end the old session when a new one for the same connector is admitted;
-- report which transports it admitted, in order;
+- report which paths it admitted, in order;
 - support a configured set of contract versions, and report the version
   headers each request carried.
+
+Each transport document lists what else its test provider can do.
 
 ### Core
 
@@ -485,35 +608,17 @@ test provider that can:
 | CRED-05 | A grant and a bare credential are both read |
 | CRED-06 | The grant's VPC is available to the application |
 
-### MASQUE
+### Session
 
 | ID | Scenario |
 |----|----------|
-| MASQUE-01 | Configuration without `authority` or `vpc` is rejected |
-| MASQUE-02 | The client is assigned its network and forwards packets both ways over HTTP/3 |
-| MASQUE-03 | Over HTTP/2, the same |
-| MASQUE-04 | Refusals map to errors as in [Refusals](#refusals) |
-| MASQUE-05 | HTTP/3 unanswered or refused with 503 falls back to HTTP/2 and reports `fallback` |
-| MASQUE-06 | A reconnect while HTTP/3 is being skipped goes straight to HTTP/2 |
-| MASQUE-07 | A tunnel on HTTP/2 moves back to HTTP/3 without a reconnect and keeps its address |
-| MASQUE-08 | A failed move back keeps HTTP/2 and waits longer before the next try |
-| MASQUE-09 | No move back when the transport is fixed or moving back is off |
-| MASQUE-10 | A move back that refuses the credential leads to a reconnect with a fresh one |
-| MASQUE-11 | The provider ending HTTP/2 during a successful move loses no tunnel |
-| MASQUE-12 | The provider ending HTTP/2 when the move fails leads to a reconnect |
-| MASQUE-13 | The provider ending the session leads to a reconnect |
-| MASQUE-14 | An idle session stays up, and a silent provider ends it |
-| MASQUE-15 | The hop limit is decremented, and a packet that would reach zero is dropped |
-| MASQUE-16 | A packet too large for the path is answered with Packet Too Big |
-| MASQUE-17 | Packets from outside the prefix are dropped and counted |
-| MASQUE-18 | A malformed capsule ends the session |
-| MASQUE-19 | The network is built from the assignment and routes as specified |
-| MASQUE-20 | New routes during a session are reported with the current state, without a reconnect |
-| MASQUE-21 | A new assignment during a session changes the address, and one with no IPv6 prefix leads to a reconnect |
-| MASQUE-22 | Packets to destinations outside the routes are dropped and counted, over both transports |
-| MASQUE-23 | Every request carries the contract version the SDK reports at run time, over both transports |
-| MASQUE-24 | A client that sends no SDK build version, with a supported contract version, is admitted and reports `up` |
-| MASQUE-25 | A refused contract version reports `incompatible` and ends the run with `IncompatibleContract`, carrying the provider's supported versions, without trying the other transport or retrying |
+| SESSION-01 | A session ended with reason 1 reports `replaced` and ends the run with `Replaced`, whether its stream then closes cleanly or is reset |
+| SESSION-02 | A session ended with reason 2 fetches the credential again: a different one reconnects at once, the same one after the backoff wait |
+| SESSION-03 | A session ended with reason 0, an unknown reason, a malformed `SESSION_END` or no `SESSION_END` reports `down` and reconnects with backoff |
+| SESSION-04 | During a move, the old session's end, with any reason, neither ends the run nor reconnects when the move completes, including on a tunnel that carries no packets |
+| SESSION-05 | A move whose new session fails or doesn't complete within 5 seconds of the old session's end reconnects with backoff and never reports `replaced` |
+| SESSION-06 | A move that completes with a different network reports it, and the packet rules switch to it at once |
+| SESSION-07 | A network change during a move ends both sessions and reconnects at once |
 
 ### Devices
 
@@ -527,10 +632,6 @@ test provider that can:
 
 These need a decision before the contract reaches version 1:
 
-1. **Replaced sessions.** The provider can't yet say why it ended a session,
-   so a replaced session looks like a dropped one and reconnects. The contract
-   needs the signal the provider will send, and CORE-12 can't be checked
-   against a real provider until it does.
-2. **Userspace mode.** Server applications usually can't create a virtual
+1. **Userspace mode.** Server applications usually can't create a virtual
    interface. Reaching the gVPC through connections the SDK opens and accepts
    on the application's behalf needs its own part of the contract.
