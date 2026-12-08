@@ -17,6 +17,7 @@ latest-milestone: "v0.x"
   - [Accepting Our Terms](#accepting-our-terms)
   - [The Account Check](#the-account-check)
   - [Joining Instead of Creating](#joining-instead-of-creating)
+  - [Billing Addresses](#billing-addresses)
   - [User Stories](#user-stories)
   - [What It Looks Like](#what-it-looks-like)
   - [Notes and Constraints](#notes-and-constraints)
@@ -281,6 +282,23 @@ Agent:  $ datumctl create organization "Acme Labs" --contact-file contact.json \
         $ datumctl create project …
 ```
 
+### Billing Addresses
+
+Every billing account set up from the terminal has a full postal
+address, and every card has its cardholder address, as in the portal.
+
+- **The billing account.** `datumctl billing setup` asks for a full
+  address: street, city, postal code and country, plus state or region
+  where the country uses one. That's stricter than the portal, where
+  everything but the country is optional, so terminal-created accounts
+  never reach invoicing with only a country.
+- **The card.** The Stripe page asks for the cardholder's billing
+  address, as the portal's card form does. Stripe saves it on the card,
+  and Datum shows it with the card's other details.
+- **Stripe's copy.** Today, when an account's own address is missing or
+  only a country, Datum gives Stripe the default card's address for tax
+  and invoices. That carries on unchanged.
+
 ### Notes and Constraints
 
 - **Payment terms take days.** An organization waiting for a terms
@@ -318,14 +336,17 @@ Kept light on purpose. Technical design lives in the billing repo.
     fixes it, building on the setup status `datumctl get organizations`
     already shows.
 - **Billing plugin for datumctl.** New commands: `setup` (billing
-  account from the organization's contact details), `payment-methods
+  account from the organization's contact details, with a full address
+  required), `payment-methods
   add` and `payment-terms apply / status / withdraw`. Each is safe to
   re-run and has JSON output for agents.
 - **Billing API.** A payment method can ask for a hosted setup page, and
   carries the page's link and expiry in its status.
 - **stripe-provider.** For a hosted payment method it creates a Stripe
-  Checkout session in setup mode. Stripe's existing card-accepted events
-  finish the job, as they do for portal cards.
+  Checkout session in setup mode, with the billing address required.
+  Stripe's existing card-accepted events finish the job, as they do for
+  portal cards, and already copy the card's address onto Datum's card
+  record.
 - **Platform, not portal.** Making the accounts payable email the invoice
   email on a terms application moves from the portal to billing.
 - **Cloud portal.** A simple "Card added, go back to your terminal" page
