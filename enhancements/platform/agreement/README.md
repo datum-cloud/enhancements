@@ -28,6 +28,7 @@ latest-milestone: "v0.1"
     - [Access Control](#access-control)
     - [Integrations](#integrations)
     - [Monitoring](#monitoring)
+    - [Activity](#activity)
   - [Open Decisions](#open-decisions)
   - [Delivery Plan](#delivery-plan)
   - [Implementation History](#implementation-history)
@@ -38,8 +39,8 @@ Milo will gain an `agreements.miloapis.com` API that stores legal documents,
 such as the Terms of Service and Privacy Policy, as versioned revisions that
 can't be changed. It records every acceptance as a tamper-evident record: who
 accepted, on whose behalf, which version, when, and how. Other Milo components
-and the portals can then ask one question, "has this user accepted the current
-terms?", and act on the answer.
+and the portals can then ask one question, "has this user or organization
+accepted the current terms?", and act on the answer.
 
 **Audience:** Milo platform engineers who build and review the API, and the
 portal and staff-tooling teams who consume it. Readers should already know
@@ -164,7 +165,7 @@ flowchart TB
 
     controllers["Agreements controllers<br/>contentHash, latestRevisionRef,<br/>TermsAccepted"]
     status["User and Organization status<br/>TermsAccepted condition"]
-    gate["Platform access gate<br/>(later phase, optional)"]
+    gate["Platform access gate<br/>(separate issue, optional)"]
 
     staff --> apiserver
     portal --> apiserver
@@ -204,7 +205,7 @@ metadata:
   name: terms-of-service
 spec:
   title: Terms of Service
-  description: The rules and conditions for using the platform.
+  description: The Master Services Agreement between Datum and the customer organization.
   documentType: TermsOfService   # free-form PascalCase type, used for grouping
   category: Legal
   jurisdiction: US
@@ -242,8 +243,6 @@ spec:
       # Terms of Service
       ...
   expectedSubjectKinds:          # what an acceptance may be on behalf of
-    - apiGroup: iam.miloapis.com
-      kind: User
     - apiGroup: resourcemanager.miloapis.com
       kind: Organization
   expectedAccepterKinds:         # who may accept
@@ -256,6 +255,13 @@ status:
 
 The expected kinds live on the revision, not the document, so each acceptance
 is checked against the rules frozen with the text the user saw.
+
+`expectedSubjectKinds` also decides who owes a document. The Terms of Service
+is Datum's Master Services Agreement (MSA), which binds the customer
+organization, so its revisions list only `Organization`, and an organization
+owner accepts it. The Privacy Policy's revisions list only `User`, and each
+user accepts it at sign-up. See [Controllers and Status](#controllers-and-status)
+for how the kinds feed `TermsAccepted`.
 
 #### DocumentAcceptance
 
@@ -270,9 +276,9 @@ spec:
     version: v2.0.0
     contentHash: sha256:9f2c...  # the hash of the text the user saw; checked by the server
   subjectRef:                    # on whose behalf
-    apiGroup: iam.miloapis.com
-    kind: User
-    name: 3a1f9c2e-user-id
+    apiGroup: resourcemanager.miloapis.com
+    kind: Organization
+    name: example-org
   accepterRef:                   # who clicked; filled from the request when omitted
     apiGroup: iam.miloapis.com
     kind: User
@@ -352,6 +358,9 @@ moment it is published, so they can accept new terms before the switch.
 
 #### Accept at sign-up (user)
 
+The sign-up flow records the documents a `User` owes, such as the Privacy
+Policy. The Terms of Service bind the organization and follow the next flow.
+
 ```mermaid
 sequenceDiagram
     actor user as User
@@ -373,8 +382,9 @@ sequenceDiagram
     ctrl ->> api: Set TermsAccepted on the subject
 ```
 
-1. cloud-portal reads each `Document` with `requiresAcceptance: true` and shows
-   the text of its `latestRevisionRef`.
+1. cloud-portal reads each `Document` with `requiresAcceptance: true` whose
+   current revision lists `User` in `expectedSubjectKinds`, and shows the text
+   of its `latestRevisionRef`.
 2. The user clicks **Agree and continue**.
 3. The portal creates one `DocumentAcceptance` per document in the user context
    (`/apis/iam.miloapis.com/v1alpha1/users/{user}/control-plane`). It names
@@ -387,13 +397,36 @@ sequenceDiagram
    Milo's owner rule then checks that `accepterRef` names the caller.
 6. The controller recomputes the user's `TermsAccepted` condition.
 
-#### Re-accept after a change (user)
+#### Accept the Terms for an organization (organization owner)
 
-1. The portal sees `TermsAccepted=False`, or a `latestRevisionRef` newer than
-   the user's last acceptance.
-2. It shows `changesSummary` and the new text, and asks the user to accept.
-3. Acceptance follows steps 3–6 of the sign-up flow. Earlier acceptances stay
-   in place as history.
+An organization owner accepts the Terms of Service, and any other document
+whose current revision lists `Organization`, on the organization's behalf.
+
+1. cloud-portal asks an owner of the organization to accept when the
+   organization's `TermsAccepted` is `False`.
+2. The portal creates one `DocumentAcceptance` per document in the user
+   context, with the organization as `subjectRef` and the owner as
+   `accepterRef`.
+3. The webhooks and the owner rule check the record as in the sign-up flow.
+   The validating webhook checks that the accepter is a member of the
+   organization. Admission doesn't check the owner role; the portal offers
+   the prompt only to owners.
+4. The controller recomputes the organization's `TermsAccepted` condition.
+
+Customers onboarded through crm take a different path. When crm finalizes an
+onboarding submission, it creates the `DocumentAcceptance` itself in the
+platform context, with the organization as subject and the user who redeemed
+the invitation as accepter, and stores a reference to it in its own status.
+See [Integrations](#integrations).
+
+#### Re-accept after a change (user or organization owner)
+
+1. The portal sees `TermsAccepted=False` on the user or organization, or a
+   `latestRevisionRef` newer than the subject's last acceptance.
+2. It shows `changesSummary` and the new text, and asks the user, or an
+   organization owner, to accept.
+3. Acceptance follows the flow for that subject. Earlier acceptances stay in
+   place as history.
 
 ### Admission and Integrity
 
@@ -442,19 +475,32 @@ valid.
 | --- | --- | --- | --- |
 | Revision | `DocumentRevision` | `status.contentHash`, `Ready` condition | Runs once per revision, since the `spec` is frozen |
 | Document | `Document`, `DocumentRevision` | `status.latestRevisionRef`, `Ready` condition | Picks the highest version whose `effectiveDate` has passed; requeues at the next scheduled `effectiveDate` |
-| Acceptance status | `DocumentAcceptance`, `Document` | `TermsAccepted` condition on each subject | Recomputes one subject per acceptance; recomputes all subjects when a `latestRevisionRef` moves |
+| Acceptance status | `DocumentAcceptance`, `Document`, `User`, `Organization` | `TermsAccepted` condition on each subject | Recomputes one subject per acceptance and per new `User` or `Organization`; recomputes all subjects when a `latestRevisionRef` moves |
+
+The acceptance-status reconciler watches `User` and `Organization` creates so
+that every subject gets a `TermsAccepted` condition, including one that has
+never accepted anything. Without that watch a consumer can't tell "not
+accepted" from "not computed yet". When a `latestRevisionRef` moves, the
+reconciler enqueues every subject of the kinds that revision lists. That
+fan-out is acceptable at today's user count; it runs through the
+controller's rate-limited work queue so it can't flood the API server.
 
 `TermsAccepted` is the single signal that the rest of the platform checks. It
 is `True` when the subject has an acceptance for the current revision of every
 `Document` that:
 
 - has `requiresAcceptance: true`,
+- has a current revision whose `expectedSubjectKinds` lists the subject's
+  kind, so a user doesn't owe the MSA and an organization doesn't owe the
+  Privacy Policy,
 - applies to the subject (no `appliesTo`, or `appliesTo` lists the subject's
   organization), and
 - isn't superseded for the subject by another document that applies to it.
 
 In v1 no document sets `appliesTo` or `supersedes`, so the last two conditions
-always hold; they're defined now so the meaning doesn't change later.
+always hold; they're defined now so the meaning doesn't change later. The
+subject-kind rule needs no new field: the kinds are already on each revision
+and frozen with its text.
 
 ```yaml
 # on User.status.conditions (or Organization.status.conditions)
@@ -465,9 +511,18 @@ always hold; they're defined now so the meaning doesn't change later.
   observedGeneration: 4
 ```
 
-The agreements controller owns only this condition type and writes it with a
-server-side apply patch to the subject's status, so it never conflicts with the
-IAM or resource-manager controllers.
+The agreements controller owns only this condition type. It writes the
+condition by read-modify-update: get the subject, set `TermsAccepted` with
+`meta.SetStatusCondition`, and call `Status().Update`, retrying on a conflict.
+The existing `User` controller writes its conditions the same way.
+
+Server-side apply would clobber the other controllers' conditions.
+`User.status.conditions` and `Organization.status.conditions` don't declare
+`+listType=map`, so server-side apply treats each list as atomic. An apply
+carrying only `TermsAccepted` would replace `Ready` and every other condition
+on the subject. Switching to server-side apply would first need
+`+listType=map` and `+listMapKey=type` on both types, which is a separate API
+change with its own review.
 
 ### Access Control
 
@@ -483,7 +538,7 @@ the roles below, and `policies/` holds the public read bindings.
 | Staff support (`agreements-viewer`) | Platform | Read | Read all |
 | Any signed-in user (`agreements.miloapis.com-document-viewer`) | Any | Read | None |
 | A user, for themselves | User or organization | Read | Create and read their own |
-| Platform services (for example cloud-portal's backend) | Platform | Read | Create for any user; read all |
+| Platform services (for example cloud-portal's backend, crm) | Platform | Read | Create for any user; read all |
 
 Users get acceptance permissions through the existing `iam-user-self-manage`
 role, which Milo binds to each user's own `User` object. That role has no
@@ -578,9 +633,12 @@ repository after the Milo API lands.
 
 | Consumer | Repository | What it does | Depends on |
 | --- | --- | --- | --- |
-| Sign-up and re-accept | `datum-cloud/cloud-portal` | Replaces the "By continuing, you agree" line with real acceptances; prompts again when `TermsAccepted` is `False` | Regenerated SDK; current revisions loaded in the deployment |
-| Agreement history | `datum-cloud/staff-portal` | Shows each user's and organization's acceptances, and lists users still pending on the current revision | `agreements-viewer` role |
-| Platform access | `milo-os/milo` (`PlatformAccess` flow) | Optionally holds a user's access until `TermsAccepted` is `True` | `TermsAccepted` condition; see [Open Decisions](#open-decisions) |
+| Sign-up and re-accept | `datum-cloud/cloud-portal` | Replaces the "By continuing, you agree" line with real acceptances: the Privacy Policy for the user at sign-up, the Terms of Service for the organization from an owner; prompts again when `TermsAccepted` is `False` | Regenerated SDK; current revisions loaded in the deployment |
+| Agreement history | `datum-cloud/staff-portal` | Shows each user's and organization's acceptances, and lists users and organizations still pending on the current revision | `agreements-viewer` role |
+| Customer onboarding | `milo-os/crm` | When it finalizes an onboarding submission, records a `DocumentAcceptance` with the organization as subject and the redeeming user as accepter, and keeps a reference to it in its own status | The platform-service role in [Access Control](#access-control), because crm writes in the platform context |
+
+Gating `PlatformAccess` on `TermsAccepted` is out of scope for milo#707. It
+will get its own issue once `TermsAccepted` carries production data.
 
 cloud-portal already holds a generated SDK for the never-merged 2025 API
 (`app/modules/control-plane/{agreement,documentation}`); it will be regenerated
@@ -590,23 +648,45 @@ Service and Privacy Policy objects; Milo ships only samples under
 
 ### Monitoring
 
-- `milo_agreements_revisions_total{document}`: revisions published.
-- `milo_agreements_acceptances_total{document,version,method}`: acceptances
-  recorded.
-- `milo_agreements_subjects_pending{document}`: subjects whose `TermsAccepted`
-  is `False`.
+Agreements metrics come from a `ResourceMetricsPolicy`, the way every Milo
+service now generates resource metrics, not from hand-written counters. The
+policy lives in `config/services/agreements/telemetry/metrics/` and exports,
+for each of the three kinds, an info gauge and a creation-time gauge. Those
+gauges give revisions published per document and acceptances recorded per
+document, version, and method.
+
+Pending subjects come from the `TermsAccepted` condition. Milo's IAM and
+resource-manager metrics policies don't export `User` or `Organization`
+conditions today, so step 4 adds a `TermsAccepted` status-condition metric to
+each, in the shape those policies already use for other kinds. Counting the
+subjects whose condition is `False` gives the number still pending.
+
+### Activity
+
+Accepting terms belongs on the user's and the organization's activity
+timeline, and [milo-os/milo#697](https://github.com/milo-os/milo/issues/697)
+asks for an accepted and a published record. Milo adds `ActivityPolicy`
+objects under `config/services/activity/policies/agreements/` for two events:
+
+- a `DocumentAcceptance` create, shown as the accepter accepting a document
+  version on behalf of the subject;
+- a `DocumentRevision` create, shown as staff publishing a new version.
+
+With Milo's audit log, these policies cover what #697 asks for.
 
 ## Open Decisions
 
-One question remains open. It doesn't change the API, so it doesn't block
-steps 2–5; it must be settled before step 6 turns on acceptance in
+Three questions remain open, all for legal. None changes the API, so none
+blocks steps 2–5; each must be settled before step 6 turns on acceptance in
 cloud-portal.
 
 <<[UNRESOLVED open decisions ]>>
 
 | Question | Recommendation | Why | Affects |
 | --- | --- | --- | --- |
-| What happens to users who signed up before acceptance was recorded? | Pending legal input. Leaning: require acceptance at their next sign-in rather than backfill records | They clicked **Agree and continue**, but the platform stored nothing. A backfilled `DocumentAcceptance` would record an event the system never saw, with no version, timestamp, or context to back it | Integrations (cloud-portal), Delivery Plan step 6 |
+| What happens to users who signed up before acceptance was recorded? | Ask them to accept at their next sign-in; don't backfill records | They clicked **Agree and continue**, but the platform stored nothing. A backfilled `DocumentAcceptance` would record an event the system never saw, with no version, timestamp, or context to back it | Integrations (cloud-portal), Delivery Plan step 6 |
+| Which documents does Datum require at launch? | Likely the Terms of Service (MSA) for organizations and the Privacy Policy for users. The Acceptable Use Policy is part of the MSA by reference, so it probably needs no separate acceptance | datum.net also publishes a DPA, SLA, Security Addendum, Subprocessors list, and Website Terms; legal decides which of them need a recorded acceptance | Delivery Plan step 6 (documents loaded in the deployment) |
+| Does the sign-up line keep marketing-email consent bundled with the legal terms? | Ask legal; a separate opt-in is the safer default | Some jurisdictions don't treat consent bundled with legal terms as valid marketing consent. The API records only legal documents either way | cloud-portal sign-up screen |
 
 <<[/UNRESOLVED]>>
 
@@ -616,9 +696,12 @@ Resolved:
 | --- | --- | --- | --- |
 | How do all signed-in users get read access to documents? | Bind `agreements.miloapis.com-document-viewer` to `system:authenticated` for `Document` and `DocumentRevision` | Same pattern as the quota, billing, and service-catalog public catalogs; the portal can't show terms without it | Access control |
 | Cluster-scoped or namespaced documents? | Cluster-scoped `Document` and `DocumentRevision` | Platform-wide documents; no tenant owns a `legal-documents` namespace | Resource model |
-| Which subjects in v1? | `User` and `Organization` | Sign-up terms are per user; contracts such as a DPA are per organization | Resource model, admission |
+| Which subjects in v1? | `User` and `Organization` | The Privacy Policy is per user; the Terms of Service (MSA) and contracts such as a DPA are per organization | Resource model, admission |
+| Who is the subject of each launch document? (2026-12-08) | The Terms of Service, now a Master Services Agreement, bind the `Organization` and are accepted by an organization owner. The Privacy Policy is accepted by the `User` at sign-up | The MSA on datum.net binds the customer, which is the organization; privacy is personal to each user | Lifecycle flows, integrations |
+| Which documents count toward a subject's `TermsAccepted`? (2026-12-08) | A document counts only if its current revision's `expectedSubjectKinds` lists the subject's kind. No new field | The kinds are already on each revision and frozen with its text; without the rule every user would owe the MSA and every organization the Privacy Policy | Controllers |
+| How does crm onboarding record acceptance? (2026-12-08) | crm creates a `DocumentAcceptance` with the organization as subject and the redeeming user as accepter, and keeps a reference in its own status. crm gets the platform-service role | One system of record, and `TermsAccepted` turns `True` for onboarded organizations | Integrations, access control |
 | Where does `TermsAccepted` live? | A condition on the subject's own status | One place for every consumer to look; no extra resource per user | Controllers, integrations |
-| Does v1 block platform access? | No; publish the condition only, and gate access in a follow-up | Ships the record first, without risking locked-out users | Integrations |
+| Does v1 block platform access? (2026-12-08) | No. Gating `PlatformAccess` on `TermsAccepted` is out of milo#707 and gets its own issue later | Ships the record first, without risking locked-out users; the gate needs real `TermsAccepted` data to design against | Integrations |
 | Grace period after a new revision takes effect? | None in the API; publish with a future `effectiveDate` so users can accept early | Keeps the rule simple; the window before the date is the grace period | Lifecycle, controllers |
 | Can a minor revision skip re-acceptance? | Not in v1 | Every revision is a legal change until legal says otherwise | Resource model |
 | Can organization admins see members' acceptances for the organization? | Staff only in v1 | The owner rule shows each user only their own records | Access control |
@@ -633,9 +716,9 @@ reviewable steps (2–5); the consumer work in step 6 follows in parallel once t
 API is deployed. The 2025 branches are a reference
 to port from, not a base to rebase.
 
-1. **Settle the design.** Done: the open decisions above are resolved and
-   this enhancement is `implementable`. The pre-launch sign-up question stays
-   open and gates step 6 only.
+1. **Settle the design.** Done: the engineering decisions above are resolved
+   and this enhancement is `implementable`. The three questions for legal stay
+   open and gate step 6 only.
 2. **API types** (`milo-os/milo`). Add `pkg/apis/agreements/v1alpha1` and
    register the group everywhere a new group needs it. The Notes graduation
    commit `3376b3c3` is the starting checklist (scheme, controller manager,
@@ -647,23 +730,27 @@ to port from, not a base to rebase.
 3. **Admission** (`milo-os/milo`). Mutating and validating webhooks for all
    three kinds, plus the owner-field and selectable-field annotations.
 4. **Controllers and access** (`milo-os/milo`). The three reconcilers, the
-   `TermsAccepted` condition, metrics, and the roles in
-   [Access Control](#access-control).
+   `TermsAccepted` condition, the roles in [Access Control](#access-control),
+   the `ResourceMetricsPolicy` in [Monitoring](#monitoring), and the
+   `ActivityPolicy` objects in [Activity](#activity).
 5. **Tests** (`milo-os/milo`). Unit tests for every admission rule, and a
    Chainsaw end-to-end test: publish, read the revision as a non-staff user in
    the user context, accept, refuse a duplicate, refuse an outdated revision,
    refuse acceptance for another user, refuse a wrong name or content hash,
-   refuse a `Document` with `appliesTo` set, and flip `TermsAccepted` when a
-   new revision takes effect. The user-context read confirms that the
-   `system:authenticated` bindings apply where the portal calls from.
+   refuse a `Document` with `appliesTo` set, show `TermsAccepted=False` on a
+   new user and a new organization, accept for an organization as a member,
+   and flip `TermsAccepted` when a new revision takes effect. The user-context
+   read confirms that the `system:authenticated` bindings apply where the
+   portal calls from. The `TermsAccepted` write must leave the subject's
+   other conditions in place.
 6. **Consumers** (other repositories, separate issues).
-   - Load the real Terms of Service and Privacy Policy revisions in Datum's
-     deployment configuration.
-   - cloud-portal: regenerate the SDK, record acceptances at sign-up, and add
-     the re-accept prompt.
+   - Load the launch documents legal settles on in Datum's deployment
+     configuration.
+   - cloud-portal: regenerate the SDK, record the Privacy Policy at sign-up
+     and the Terms of Service from an organization owner, and add the
+     re-accept prompt.
    - staff-portal: agreement and acceptance history views.
-   - Milo: gate `PlatformAccess` on `TermsAccepted`, if the team agrees to
-     enforce.
+   - crm: record a `DocumentAcceptance` when onboarding finalizes.
 
 ## Implementation History
 
@@ -677,3 +764,9 @@ to port from, not a base to rebase.
 - 2026-11-22: Open decisions resolved and status moved to `implementable`.
   Milo paths updated to the current `config/services/` layout. The pre-launch
   sign-up question added as the one remaining open item.
+- 2026-12-08: Kevin Williams decided who owes each document, how documents
+  count toward `TermsAccepted`, how crm records onboarding acceptances, and
+  that the `PlatformAccess` gate leaves milo#707. `TermsAccepted` is now
+  written by read-modify-update and computed for every subject; metrics move
+  to a `ResourceMetricsPolicy`; `ActivityPolicy` objects added. The launch
+  documents and bundled marketing consent added as open questions for legal.
