@@ -443,9 +443,10 @@ says otherwise.
 | `Document` | `restricted` is `true` exactly when `appliesTo` is set | Mutating webhook and CRD rule |
 | `DocumentRevision` | `restricted` is copied from its `Document` | Mutating webhook |
 | `DocumentRevision` | `spec` is unchangeable | CRD rule `self == oldSelf` |
-| `DocumentRevision` | Delete is always refused | Validating webhook |
+| `DocumentRevision` | Delete is always refused; a mistaken revision is replaced by publishing a higher version whose `effectiveDate` is no later than its own | Validating webhook |
 | `DocumentRevision` | `documentRef` names an existing `Document` | Validating webhook |
 | `DocumentRevision` | `version` is higher than every earlier revision of the same document | Validating webhook |
+| `DocumentRevision` | The name is the document name, a dash, and the version with each dot replaced by a dash (`terms-of-service-v2-0-0`); `generateName` is refused | CRD rule and validating webhook |
 | `DocumentAcceptance` | `accepterRef` defaults to the caller; `acceptedAt` is always the server time | Mutating webhook |
 | `DocumentAcceptance` | `accepterRef.name` equals the caller's user ID (user and organization contexts) | Milo owner rule (`AccessRuleOwnerEnforcement`) |
 | `DocumentAcceptance` | The revision exists, its `version` matches, and it is the current revision or a later scheduled one | Validating webhook |
@@ -468,6 +469,13 @@ recompute the hash and compare.
 requests arrive together. The server-enforced name closes that race: a second
 create for the same revision, subject, and accepter fails with `AlreadyExists`.
 
+**One revision per version.** The version check reads a list and can race when
+two publishes of the same version arrive together. The revision name closes
+that race: it is fixed by the document and version, so the API server stores
+one revision and answers the other with `AlreadyExists`. Deletes stay refused
+even for a revision no acceptance names yet, because that check races with an
+acceptance created at the same moment.
+
 ### Controllers and Status
 
 Three reconcilers in the Milo controller manager keep derived state current.
@@ -477,7 +485,7 @@ valid.
 | Reconciler | Watches | Writes | Notes |
 | --- | --- | --- | --- |
 | Revision | `DocumentRevision` | `status.contentHash`, `Ready` condition | Runs once per revision, since the `spec` is frozen |
-| Document | `Document`, `DocumentRevision` | `status.latestRevisionRef`, `Ready` condition | Picks the highest version whose `effectiveDate` has passed; requeues at the next scheduled `effectiveDate` |
+| Document | `Document`, `DocumentRevision` | `status.latestRevisionRef`, `Ready` condition | Picks the highest version whose `effectiveDate` has passed; requeues at the next scheduled `effectiveDate`; refuses to pick, and sets `Ready` to `False`, if two revisions share the highest version |
 | Acceptance status | `DocumentAcceptance`, `Document`, `User`, `Organization` | `TermsAccepted` condition on each subject | Recomputes one subject per acceptance and per new `User` or `Organization`; recomputes all subjects when a `latestRevisionRef` moves |
 
 The acceptance-status reconciler watches `User` and `Organization` creates so
