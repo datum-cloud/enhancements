@@ -348,7 +348,8 @@ moment it is published, so they can accept new terms before the switch.
 
 1. Staff create a `DocumentRevision` with a higher version and a future
    `effectiveDate`.
-2. The validating webhook checks that the `Document` exists, the version is
+2. The validating webhook checks that the `Document` exists, the name is the
+   document name and version (`terms-of-service-v2-0-0`), the version is
    higher than every earlier one, and the expected kinds are supported.
 3. The controller computes `status.contentHash` and marks the revision `Ready`.
 4. On the `effectiveDate`, the controller moves
@@ -475,6 +476,12 @@ that race: it is fixed by the document and version, so the API server stores
 one revision and answers the other with `AlreadyExists`. Deletes stay refused
 even for a revision no acceptance names yet, because that check races with an
 acceptance created at the same moment.
+
+**Replacing a mistaken revision.** Staff publish a higher version whose
+`effectiveDate` is no later than the mistaken one's. Once the replacement is
+current, every subject that accepted the mistaken revision reports
+`TermsAccepted=False` until it accepts the replacement, through the normal
+re-accept flow. The acceptances of the mistaken revision stay as history.
 
 ### Controllers and Status
 
@@ -749,7 +756,9 @@ to port from, not a base to rebase.
    the user context, accept, refuse a duplicate, refuse an outdated revision,
    refuse acceptance for another user, refuse a `User` acceptance whose
    subject is another user, refuse a wrong name or content hash, refuse a
-   `Document` with `appliesTo` set, show `TermsAccepted=False` on a new user
+   `Document` with `appliesTo` set, refuse a misnamed revision and one sent
+   with `generateName`, refuse a second publish of the same version, refuse a
+   revision delete, show `TermsAccepted=False` on a new user
    and a new organization, accept for an organization as an owner, refuse a
    non-owner member, accept for an organization from a platform-context
    caller, and flip `TermsAccepted` when a new revision takes effect. The
