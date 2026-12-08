@@ -408,15 +408,17 @@ whose current revision lists `Organization`, on the organization's behalf.
    context, with the organization as `subjectRef` and the owner as
    `accepterRef`.
 3. The webhooks and the owner rule check the record as in the sign-up flow.
-   The validating webhook checks that the accepter is a member of the
-   organization. Admission doesn't check the owner role; the portal offers
-   the prompt only to owners.
+   The validating webhook checks that the accepter holds the owner role on
+   the organization, so a member who isn't an owner can't bind it. Callers in
+   the platform context are exempt from this check.
 4. The controller recomputes the organization's `TermsAccepted` condition.
 
 Customers onboarded through crm take a different path. When crm finalizes an
 onboarding submission, it creates the `DocumentAcceptance` itself in the
 platform context, with the organization as subject and the user who redeemed
 the invitation as accepter, and stores a reference to it in its own status.
+The owner check doesn't apply, because that user may not be a member yet when
+onboarding finalizes.
 See [Integrations](#integrations).
 
 #### Re-accept after a change (user or organization owner)
@@ -450,7 +452,8 @@ says otherwise.
 | `DocumentAcceptance` | `subjectRef` and `accepterRef` kinds appear in the revision's expected kinds, and both objects exist | Validating webhook |
 | `DocumentAcceptance` | `documentRevisionRef.contentHash` equals SHA-256 of the revision's `content.data`; filled in when omitted | Mutating and validating webhooks |
 | `DocumentAcceptance` | The name follows the server's rule (revision name plus a hash of subject and accepter) | Validating webhook |
-| `DocumentAcceptance` | For an `Organization` subject, the accepter is a member of that organization | Validating webhook |
+| `DocumentAcceptance` | For a `User` subject, `subjectRef.name` equals `accepterRef.name`, with no exemption for platform-context callers | CRD rule and validating webhook |
+| `DocumentAcceptance` | For an `Organization` subject, the accepter holds the owner role on that organization. Platform-context callers (crm, cloud-portal's backend) are exempt | Validating webhook |
 | `DocumentAcceptance` | No earlier acceptance exists for the same revision, subject, and accepter | Validating webhook, using a field index |
 | `DocumentAcceptance` | `spec` is unchangeable; delete is always refused | CRD rule and validating webhook |
 
@@ -635,7 +638,7 @@ repository after the Milo API lands.
 | --- | --- | --- | --- |
 | Sign-up and re-accept | `datum-cloud/cloud-portal` | Replaces the "By continuing, you agree" line with real acceptances: the Privacy Policy for the user at sign-up, the Terms of Service for the organization from an owner; prompts again when `TermsAccepted` is `False` | Regenerated SDK; current revisions loaded in the deployment |
 | Agreement history | `datum-cloud/staff-portal` | Shows each user's and organization's acceptances, and lists users and organizations still pending on the current revision | `agreements-viewer` role |
-| Customer onboarding | `milo-os/crm` | When it finalizes an onboarding submission, records a `DocumentAcceptance` with the organization as subject and the redeeming user as accepter, and keeps a reference to it in its own status | The platform-service role in [Access Control](#access-control), because crm writes in the platform context |
+| Customer onboarding | `milo-os/crm` | When it finalizes an onboarding submission, records a `DocumentAcceptance` with the organization as subject and the redeeming user as accepter, and keeps a reference to it in its own status. The owner check doesn't apply to it | The platform-service role in [Access Control](#access-control), because crm writes in the platform context |
 
 Gating `PlatformAccess` on `TermsAccepted` is out of scope for milo#707. It
 will get its own issue once `TermsAccepted` carries production data.
@@ -736,13 +739,15 @@ to port from, not a base to rebase.
 5. **Tests** (`milo-os/milo`). Unit tests for every admission rule, and a
    Chainsaw end-to-end test: publish, read the revision as a non-staff user in
    the user context, accept, refuse a duplicate, refuse an outdated revision,
-   refuse acceptance for another user, refuse a wrong name or content hash,
-   refuse a `Document` with `appliesTo` set, show `TermsAccepted=False` on a
-   new user and a new organization, accept for an organization as a member,
-   and flip `TermsAccepted` when a new revision takes effect. The user-context
-   read confirms that the `system:authenticated` bindings apply where the
-   portal calls from. The `TermsAccepted` write must leave the subject's
-   other conditions in place.
+   refuse acceptance for another user, refuse a `User` acceptance whose
+   subject is another user, refuse a wrong name or content hash, refuse a
+   `Document` with `appliesTo` set, show `TermsAccepted=False` on a new user
+   and a new organization, accept for an organization as an owner, refuse a
+   non-owner member, accept for an organization from a platform-context
+   caller, and flip `TermsAccepted` when a new revision takes effect. The
+   user-context read confirms that the `system:authenticated` bindings apply
+   where the portal calls from. The `TermsAccepted` write must leave the
+   subject's other conditions in place.
 6. **Consumers** (other repositories, separate issues).
    - Load the launch documents legal settles on in Datum's deployment
      configuration.
