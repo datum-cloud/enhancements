@@ -17,6 +17,7 @@ latest-milestone: "v0.x"
   - [Accepting Our Terms](#accepting-our-terms)
   - [The Account Check](#the-account-check)
   - [Joining Instead of Creating](#joining-instead-of-creating)
+  - [Who Creates the Billing Account](#who-creates-the-billing-account)
   - [Billing Addresses](#billing-addresses)
   - [User Stories](#user-stories)
   - [What It Looks Like](#what-it-looks-like)
@@ -118,8 +119,10 @@ handle the rest.
    the agent asks whether to join one. Otherwise, or if they'd rather
    have their own, the agent asks for the organization's name and contact
    details and creates it with `datumctl`.
-5. **Set up billing.** The billing plugin sets up the organization's
-   billing account from those contact details, then:
+5. **Pay.** Billing creates the organization's billing account from
+   those contact details by itself (see
+   [Who Creates the Billing Account](#who-creates-the-billing-account)).
+   The agent then uses the billing plugin for one of:
    - **Card:** the agent asks for a card link and gives it to the person.
      The link opens a Stripe page that adds a card to their new account.
      It works on any device and expires after a day. The agent waits, and
@@ -266,10 +269,7 @@ You:    Acme Labs, me, 1 Main St, Austin TX 78701.
 
 Agent:  $ datumctl create organization "Acme Labs" --contact-file contact.json \
             --country US --accept-terms
-        Created organization Acme Labs.
-
-        $ datumctl billing setup
-        Set up billing for Acme Labs.
+        Created organization Acme Labs. Its billing account is ready.
 
         To pay by card, open this link and add your card. It's a Stripe
         page and works on your phone too. It expires in 24 hours.
@@ -282,16 +282,47 @@ Agent:  $ datumctl create organization "Acme Labs" --contact-file contact.json \
         $ datumctl create project …
 ```
 
+### Who Creates the Billing Account
+
+**Billing does, for every organization, whichever client created it.**
+Neither the portal nor `datumctl` creates billing accounts or cleans up
+after one fails.
+
+- **When.** As soon as an organization has its contact details, billing
+  creates its billing account from them: contact name and email,
+  business name and address. Billing already works this way for new
+  projects, which it binds to the account without any client asking.
+- **If it fails.** Billing keeps retrying. The organization stays "not
+  ready" with the reason "billing account missing" until it succeeds,
+  and nobody deletes the organization. There's nothing for a client to
+  recover: a person or agent who comes back later finds the account
+  there, or sees why it isn't yet.
+- **One readiness signal.** The portal and `datumctl` both wait on the
+  same organization status Milo already publishes: contact details
+  missing, billing account missing, payment method not ready, or ready.
+  Neither has its own idea of "set up".
+- **The portal follows.** The portal stops creating billing accounts and
+  drops its own rollback. Until it does, billing creates the account
+  under the same name the portal would, so whichever gets there first
+  wins and there's never a second account.
+- **Opting out.** As with project binding, an organization nobody should
+  be billed for (an internal one, say) can be marked so billing leaves
+  it alone.
+- **Later changes.** Contact details are copied once, when the account
+  is created. After that the billing contact is edited on the billing
+  account, as today.
+
 ### Billing Addresses
 
 Every billing account set up from the terminal has a full postal
 address, and every card has its cardholder address, as in the portal.
 
-- **The billing account.** `datumctl billing setup` asks for a full
-  address: street, city, postal code and country, plus state or region
-  where the country uses one. That's stricter than the portal, where
-  everything but the country is optional, so terminal-created accounts
-  never reach invoicing with only a country.
+- **The billing account.** `datumctl create organization` asks for a
+  full address: street, city, postal code and country, plus state or
+  region where the country uses one. Billing copies it onto the billing
+  account. That's stricter than the portal, where everything but the
+  country is optional, so terminal-created accounts never reach
+  invoicing with only a country.
 - **The card.** The Stripe page asks for the cardholder's billing
   address, as the portal's card form does. Stripe saves it on the card,
   and Datum shows it with the card's other details.
@@ -319,7 +350,9 @@ address, and every card has its cardholder address, as in the portal.
 | An agent creates a new organization when the person should have joined their team's | datumctl lists invitations and email-domain organizations before creating, and the skill asks the person to choose. |
 | Phishing with fake "add your card" links | Card links are always on `checkout.stripe.com` and expire in 24 hours. Our docs and the agent say so. |
 | Agents creating organizations in bulk | Same account check and abuse limits as portal signups. Activity logs record which client created each organization. |
-| The agent's flow and the portal's drift apart | Both read the same readiness signal. Logic the portal does in the browser today moves to the platform, so every client gets it. |
+| The agent's flow and the portal's drift apart | Both read the same readiness signal, and billing creates every billing account. Logic the portal does in the browser today moves to the platform, so every client gets it. |
+| An organization is created but its billing account isn't | Billing retries until it exists, and the organization says why it isn't ready. No client deletes or rolls back an organization. |
+| Billing and the portal both create an account during the switch-over | Billing uses the name the portal would, so the second create fails harmlessly instead of making a second account. |
 
 ## Design Overview
 
@@ -335,11 +368,12 @@ Kept light on purpose. Technical design lives in the billing repo.
   - What's left to set up on each organization, with the command that
     fixes it, building on the setup status `datumctl get organizations`
     already shows.
-- **Billing plugin for datumctl.** New commands: `setup` (billing
-  account from the organization's contact details, with a full address
-  required), `payment-methods
-  add` and `payment-terms apply / status / withdraw`. Each is safe to
-  re-run and has JSON output for agents.
+- **Billing controller.** Creates each organization's billing account
+  from its contact details, retries until it exists, and skips
+  organizations marked as not billed.
+- **Billing plugin for datumctl.** New commands: `payment-methods add`
+  and `payment-terms apply / status / withdraw`. Each is safe to re-run
+  and has JSON output for agents.
 - **Billing API.** A payment method can ask for a hosted setup page, and
   carries the page's link and expiry in its status.
 - **stripe-provider.** For a hosted payment method it creates a Stripe
@@ -350,7 +384,8 @@ Kept light on purpose. Technical design lives in the billing repo.
 - **Platform, not portal.** Making the accounts payable email the invoice
   email on a terms application moves from the portal to billing.
 - **Cloud portal.** A simple "Card added, go back to your terminal" page
-  for Stripe to send people to.
+  for Stripe to send people to. Onboarding stops creating billing
+  accounts and rolling back organizations.
 - **Datum agent skill.** An `onboard-org` skill for Claude Code that walks
   the flow, including every question only the person can answer.
 
@@ -366,11 +401,14 @@ Kept light on purpose. Technical design lives in the billing repo.
 1. **Card links.** Billing API and stripe-provider, with the "Card added"
    page. Useful on its own: the portal could offer "Send me a link" to
    someone who wants to add a card from their phone.
-2. **datumctl onboarding.** Sign-in without an organization, terms, the
+2. **Billing creates billing accounts.** Before release, a dry run lists
+   the existing organizations that would get an account. Then the portal
+   stops creating them.
+3. **datumctl onboarding.** Sign-in without an organization, terms, the
    account check, invitations and `datumctl create organization`.
-3. **Billing from the terminal.** The billing plugin commands, on
+4. **Billing from the terminal.** The billing plugin commands, on
    staging first.
-4. **Agent skill.** The `onboard-org` skill, tried end to end on staging
+5. **Agent skill.** The `onboard-org` skill, tried end to end on staging
    with new test users, then released with the plugin.
 
 ## Decisions
@@ -385,20 +423,22 @@ Kept light on purpose. Technical design lives in the billing repo.
   of the billing plugin.
 - **Invitations:** datumctl lists invitations and email-domain
   organizations before creating one, and the agent asks the person.
+- **Billing accounts:** billing creates one for every organization from
+  its contact details and owns retrying when that fails. Clients never
+  create billing accounts or roll back organizations, and all of them
+  wait on Milo's organization status.
 
 ## Open Questions
 
-1. **Billing accounts for new organizations.** The portal creates the
-   organization and its billing account together. Should
-   `datumctl create organization` leave billing to `datumctl billing
-   setup`, or should the platform create a billing account for every new
-   organization from its contact details, so no client has to?
+None at the moment.
 
 ## Implementation History
 
 - 2026-12-08: Proposed.
 - 2026-12-08: Settled terms, the account check, where organization
   creation lives and invitations.
+- 2026-12-08: Billing creates billing accounts and owns recovery, after
+  review.
 
 ## Drawbacks
 
@@ -419,6 +459,11 @@ Kept light on purpose. Technical design lives in the billing repo.
   No browser at all, but built for one-off purchases. They can't be saved
   for monthly invoices, and the API is in preview. A good fit for prepaid
   credits later.
+- **Clients create billing accounts.** Either `datumctl billing setup`
+  creates the account and is re-run after a failure, or
+  `datumctl create organization` creates both and rolls back like the
+  portal. Each client then needs its own recovery, and the portal and
+  CLI drift apart.
 - **Creating organizations in the billing plugin.** Keeps the first
   version in one repo, but other plugins and scripts need organizations
   too, and creating one isn't a billing task.
