@@ -18,5 +18,9 @@ grows alongside the platform.
   of `datumctl` plugins, and users can register, search, browse, and install
   across them — with the curated Datum catalog staying the trusted default and
   clear trust signals throughout.
+- [`agent-onboarding/`](./agent-onboarding) — let an agent set up a new
+  organization from the terminal: agree to our terms, join or create an
+  organization, add a card through a Stripe-hosted link or apply for payment
+  terms, and get to a first deploy without opening the portal.
 
 _New datumctl enhancements are added here as they're proposed._
