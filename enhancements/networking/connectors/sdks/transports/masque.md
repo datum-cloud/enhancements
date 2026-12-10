@@ -1,6 +1,6 @@
 # Datum Connect SDK contract: MASQUE transport
 
-**Status:** draft, part of contract version 0.3.
+**Status:** draft, part of contract version 0.4.
 
 This document defines the MASQUE transport of the
 [Datum Connect SDK contract](../contract.md). The client speaks CONNECT-IP
@@ -118,10 +118,14 @@ With `http` set to `auto`:
 3. When the move completes, the client reports `up` on HTTP/3, and the wait
    goes back to `h3Retry`.
 4. When the move fails, the client stays on HTTP/2 and doubles the wait, up
-   to 15 minutes or `h3Retry` if that is longer, before trying again. A
-   network change resets the wait to `h3Retry`. A move that refuses the
-   credential ends the tunnel, and the client reconnects after the backoff,
-   as the contract says.
+   to 15 minutes or `h3Retry` if that is longer, before trying again. That
+   includes a move whose credential is refused, or whose source fails to
+   supply one, while the HTTP/2 session is up. A move refused with 503 and a
+   `Retry-After` header doesn't double the wait: the client tries again
+   after the `Retry-After` delay, or after the longest wait if that is
+   shorter. A network change resets the wait to `h3Retry`. A move whose
+   credential is refused after the HTTP/2 session ended ends the tunnel, as
+   the contract's [Moves](../contract.md#moves) says.
 
 With `http` set to `h3` or `h2`, or `h3Retry` set to 0, the client never
 moves between HTTP versions.
@@ -144,16 +148,17 @@ How MASQUE meets the contract's
 | Way the run ends | Outcome |
 |------------------|---------|
 | The core stopped the run | `Stopped` |
-| 401 or 403, on the attempt's session or on a move's new session | `CredentialRefused(status)` |
+| 401 or 403 on the attempt's session. On a move's new session, 401 or 403 after the HTTP/2 session ended, or a Connector key's 403 | `CredentialRefused(status)` |
 | 400 with `galactic-contract-versions` on the attempt's session | `IncompatibleContract(versions)` |
 | No IPv6 prefix within the wait on the attempt's session, or a network update with none | `NoAssignment` |
 | 400 without that header, 404 or 421 on the attempt's session; any other refusal on the last path, which is HTTP/2, or HTTP/3 when `http` is `h3` | `ProviderStatus(status)` |
 | A `SESSION_END` outside a move; during a move, one with reason 1 on either session, or with reason 2 on the old session or on the new one before the move completes | `SessionEnded(reason)` |
 | A failed connection on the last path, 30 seconds of silence, a malformed capsule, the session ending without a `SESSION_END` outside a move, a move that failed or didn't complete within 5 seconds after the old session ended, or a device that failed | `Transient(error)` |
 
-On a move's new session, every refusal but 401 and 403 fails the move and
-keeps the run on HTTP/2, as the contract's [Moves](../contract.md#moves)
-says.
+On a move's new session, while the HTTP/2 session is up, every refusal but
+a Connector key's 403 fails the move and keeps the run on HTTP/2, as the
+contract's [Moves](../contract.md#moves) says. So does a credential source
+that fails to supply a credential for the move.
 
 ## Conformance
 
@@ -170,9 +175,9 @@ refuse it with a given status.
 | MASQUE-05 | HTTP/3 unanswered or refused with 503 falls back to HTTP/2 and reports `fallback` |
 | MASQUE-06 | A reconnect while HTTP/3 is being skipped goes straight to HTTP/2, also when `h3Retry` is 0, and a network change ends the skip |
 | MASQUE-07 | A tunnel on HTTP/2 moves back to HTTP/3 without a reconnect, and keeps its network when the provider assigns the same one |
-| MASQUE-08 | A failed move back keeps HTTP/2 and doubles the wait before the next try, and a completed move resets it to `h3Retry` |
+| MASQUE-08 | A failed move back keeps HTTP/2 and doubles the wait before the next try, and a completed move resets it to `h3Retry`. A move back refused with 503 and a `Retry-After` tries again after that delay, or after the longest wait if that is shorter, and leaves the wait as it was |
 | MASQUE-09 | No move back when `http` is `h3` or `h2`, or `h3Retry` is 0 |
-| MASQUE-10 | A move back that refuses the credential closes both sessions and reconnects after the backoff with the credential the source then returns |
+| MASQUE-10 | A move back whose credential is refused, or whose source fails to supply one, while HTTP/2 is up keeps HTTP/2 and the run and doubles the wait. One refused after HTTP/2 ended reconnects after the backoff with the credential the source then returns |
 | MASQUE-11 | The provider ending HTTP/2 with reason 3 during a successful move loses no tunnel |
 | MASQUE-12 | The provider ending HTTP/2 when the move fails leads to a reconnect with backoff |
 | MASQUE-13 | The provider ending the session without a `SESSION_END`, over HTTP/3 or HTTP/2, leads to a reconnect with backoff |

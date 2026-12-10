@@ -1,6 +1,6 @@
 # Datum Connect SDK contract
 
-**Status:** draft, contract version 0.3.
+**Status:** draft, contract version 0.4.
 
 This document defines what the Datum Connect SDK does: the objects it
 exposes, the client's states and how it moves between them, how it handles
@@ -26,6 +26,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 ## Contents
 
 - [Scope](#scope)
+- [Changes from 0.3](#changes-from-03)
 - [Changes from 0.2](#changes-from-02)
 - [Changes from 0.1](#changes-from-01)
 - [Object model](#object-model)
@@ -62,6 +63,25 @@ is optional and platform-specific.
 Out of scope for this version: transports other than MASQUE, a connection
 profile fetched from Datum's API, IPv4, and DNS servers assigned by the
 provider. A userspace mode is an [open question](#open-questions).
+
+## Changes from 0.3
+
+Version 0.4 is not compatible with 0.3, because a 0.3 SDK ends a working
+tunnel when a move's new session refuses the credential. Nothing changes on
+the wire (see [Contract version](#contract-version)). Version 0.4:
+
+- asks the credential source for a credential on every [move](#moves), not
+  only on every attempt, so a short-lived credential that expired since the
+  attempt began isn't sent;
+- makes a refused credential on a move's new session, or a source that fails
+  to supply one, only fail the move while the old session is up. It still
+  ends the tunnel when the old session has already ended, and a Connector key
+  refused with 403 still ends the run with `Revoked`;
+- lets a transport ask the core for each move's credential, and tells it
+  whether the credential comes from a Connector key;
+- has MASQUE try the next move back after the `Retry-After` delay of a 503,
+  without doubling the wait;
+- adds SESSION-14, bringing the total to 84 scenarios.
 
 ## Changes from 0.2
 
@@ -121,7 +141,7 @@ keeps the meaning each object has here.
 |--------|------------|
 | **Client** | Keeps one tunnel up. Owns the states, reconnects and credential refetches. |
 | **Credential** | What the client authenticates a session with: a bearer token. |
-| **Credential source** | Supplies a credential for every connection attempt. |
+| **Credential source** | Supplies a credential for every connection attempt and every move. |
 | **Device** | The host side of the tunnel: where packets come from and go to. |
 | **Network** | What the provider assigned: prefix, address, routes, MTU. |
 | **Path** | How the tunnel reached the provider: transport and whether it is a fallback. |
@@ -286,17 +306,19 @@ the client tells a rotated credential from the one that was just refused.
 
 ### Sources
 
-A credential source is asked for a credential on every attempt, so it can
-pick up a rotated one. The SDK MUST offer:
+A credential source is asked for a credential on every attempt and on every
+[move](#moves), so it can pick up a rotated one. Each new session a move opens
+uses the credential the source returns then, so a short-lived credential that
+expired since the attempt began isn't sent. The SDK MUST offer:
 
 | Source | Behavior |
 |--------|----------|
 | Static | Always returns the same credential |
-| File | Reads the file on every attempt |
-| Environment | Reads an environment variable on every attempt |
+| File | Reads the file each time it is asked |
+| Environment | Reads an environment variable each time it is asked |
 | Callback | Asks application code, which may work asynchronously |
-| Grant | Reads a [grant](#grant), from a file or an environment variable, on every attempt |
-| Connector key | Signs a new token with an Ed25519 key on every attempt (see [Connector key](#connector-key)) |
+| Grant | Reads a [grant](#grant), from a file or an environment variable, each time it is asked |
+| Connector key | Signs a new token with an Ed25519 key each time it is asked (see [Connector key](#connector-key)) |
 
 An empty credential is an error, whatever the source.
 
@@ -320,8 +342,8 @@ The SDK MUST NOT log a credential, a grant, or an authorization header.
 ### Connector key
 
 A Connector key is an Ed25519 key pair that a platform resource authorizes
-for one VPC. The client keeps the private key and, for every attempt, signs
-a short-lived token with it, instead of fetching a token that someone else
+for one VPC. The client keeps the private key and, for every attempt and
+every move, signs a short-lived token with it, instead of fetching a token that someone else
 issued.
 
 Galactic defines the token format, `dck1`, in
@@ -347,8 +369,8 @@ seed's public key, the source's `vpc` differs from the client's
 [`vpc`](#configuration), the host of the client's `authority` is an IP
 address, or `propagation` is not positive.
 
-For every attempt, also on a refetch, the source returns a new token whose
-members are:
+For every attempt and every move, also on a refetch, the source returns a
+new token whose members are:
 
 | Member | Value |
 |--------|-------|
@@ -388,8 +410,9 @@ syncs it.
 
 The deadline:
 
-- **Opens** at the first 401 since the client started or since a tunnel last
-  came up, and is `propagation` after that 401. A tunnel that comes up closes
+- **Opens** at the first 401 of an attempt's session since the client
+  started or since a tunnel last came up, and is `propagation` after that
+  401. A 401 on a move's new session doesn't open it. A tunnel that comes up closes
   it, so a later 401 gets a full `propagation` again.
 - **Paces the retries.** The wait after the first 401 is 1 second, and it
   doubles after each further 401, up to 8 seconds. No wait ends after the
@@ -406,11 +429,12 @@ another VPC. A new token can't fix that, so the client stops at once. The
 client can't tell this 403 from others, so it treats every 403 of a key token
 as final.
 
-A 401 after the tunnel came up, on a move's new session, follows
-[Moves](#moves) as for every source: the client reports `down`, waits out
-the backoff and reconnects. When the provider ends a session with reason 2,
-for example because the key's authorization was disabled or deleted, the
-client acts as [Ending a session](#ending-a-session) says. In both cases a 401 on the next
+A 401 on a move's new session follows [Moves](#moves) as for every source:
+while the old session is up, it only fails the move. When the old session has
+already ended, the client reports `down`, waits out the backoff and
+reconnects. When the provider ends a session with reason 2, for example
+because the key's authorization was disabled or deleted, the client acts as
+[Ending a session](#ending-a-session) says. In both cases a 401 on the next
 attempt opens the deadline, so a key that stays refused ends in `revoked`
 once the deadline passes.
 
@@ -456,7 +480,7 @@ Every session request carries:
 | `capsule-protocol` | `?1` |
 | `authorization` | `Bearer <token>` |
 | `galactic-vpc` | `vpc` |
-| `galactic-contract-version` | The contract version the SDK meets, such as `0.3` |
+| `galactic-contract-version` | The contract version the SDK meets, such as `0.4` |
 | `galactic-client-id` | A random identifier for this client: 16 random bytes in unpadded base64url, 22 characters. The client generates it when it is created and sends the same one on every session, so a new client gets a new one |
 | `galactic-sdk-version` | Optional. The SDK's build version, for diagnostics |
 
@@ -488,9 +512,10 @@ client share a connector, each takeover ends the other's session with reason
 on one connector is a misconfiguration, and the `0.2` client stops rather than
 fight for it.
 
-Version `0.3` changes nothing on the wire: its requests, capsules and
-refusals are those of `0.2`. A provider that supports `0.2` can add `0.3`
-with no other change, and SHOULD support both while `0.2` clients remain.
+Versions `0.3` and `0.4` change nothing on the wire: their requests,
+capsules and refusals are those of `0.2`. A provider that supports `0.2` can
+add `0.3` and `0.4` with no other change, and SHOULD support each version
+while clients meeting it remain.
 
 `galactic-sdk-version` names the SDK build, such as a release tag, so the
 provider can count and diagnose sessions by build. The SDK SHOULD send it. The
@@ -509,7 +534,8 @@ value: compatibility is decided by the contract version alone.
 
 A `CredentialRefused` then follows [Running](#running): the client refetches
 the credential once for most sources, and follows
-[Refusals of a Connector key](#refusals-of-a-connector-key) for a key.
+[Refusals of a Connector key](#refusals-of-a-connector-key) for a key. A
+refusal of a move's new session follows [Moves](#moves) instead.
 
 A transport document may add rows, such as a status that sends the client to
 its next path.
@@ -593,17 +619,20 @@ A move:
    `up` or `fallback` on the new path. If the new network differs from the
    old one, the event carries the new network and the packet rules switch to
    it at once.
-2. **Fails** when the new session is refused, assigns no IPv6 prefix, or ends
+2. **Fails** when the credential source fails to supply a credential for
+   it, or when the new session is refused, assigns no IPv6 prefix, or ends
    before it completes other than with reason 1 or 2. The client closes the
    new session and keeps the old one if it is still up. A failed move never
-   ends the run by itself: a refused contract version, `NoAssignment` or
-   `ProviderStatus` on the new session only fails the move. The one
-   exception is a refused credential, which ends the tunnel as
-   `CredentialRefused` after the tunnel came up: the client closes both
-   sessions, reports `down`, waits out the backoff, and reconnects with the
-   credential the source then returns. A Connector key refused with 403
-   instead ends the run with `Revoked`, as
-   [Refusals of a Connector key](#refusals-of-a-connector-key) says.
+   ends the run by itself: a refused contract version, a refused credential,
+   `NoAssignment` or `ProviderStatus` on the new session only fails the move.
+   The client keeps forwarding on the old session, and waits before the next
+   move as the transport document says. There are two exceptions:
+   - When the old session has already ended, a refused credential ends the
+     tunnel as `CredentialRefused` after the tunnel came up: the client
+     reports `down`, waits out the backoff, and reconnects with the
+     credential the source then returns.
+   - A Connector key refused with 403 ends the run with `Revoked`, as
+     [Refusals of a Connector key](#refusals-of-a-connector-key) says.
 3. **Is cancelled** by a network change, which ends both sessions and
    reconnects at once.
 
@@ -682,7 +711,7 @@ it:
 | Input | Meaning |
 |-------|---------|
 | Configuration | The [common fields](#configuration) and the transport's own |
-| Credential | The bearer token for this attempt |
+| Credential | The bearer token for this attempt, and whether its source is a [Connector key](#connector-key) |
 | Client ID | The client's `galactic-client-id` |
 | Device | Where packets come from and go to |
 
@@ -700,12 +729,17 @@ promptly with `Stopped` and makes no other report.
 A transport reports `up` only once the session has delivered its network.
 Reports after the run has ended are ignored.
 
+**Credentials for a move.** Before it opens a [move](#moves)'s new session,
+the transport asks the core for a credential. The core asks the source, as
+[Sources](#sources) says, and returns the credential or the source's failure.
+A failure fails the move.
+
 **Outcome.** A run ends with exactly one outcome:
 
 | Outcome | When |
 |---------|------|
 | `Stopped` | The core stopped the run |
-| `CredentialRefused(status)` | The provider refused the credential with 401 or 403, on the attempt's session or on a move's new session |
+| `CredentialRefused(status)` | The provider refused the credential with 401 or 403 on the attempt's session. On a move's new session, it refused the credential with 401 or 403 after the old session ended, or a Connector key's with 403 |
 | `IncompatibleContract(versions)` | The provider refused the contract version |
 | `NoAssignment` | The attempt's session delivered no address, or anything else the transport needs before `up` |
 | `ProviderStatus(status)` | Any other refusal that ends the attempt, on its last path |
@@ -713,8 +747,9 @@ Reports after the run has ended are ignored.
 | `Transient(error)` | Every other failure: a connection that failed or went silent, a malformed capsule, a failed move, a device that failed |
 
 Refusals and failures of a move's new session end the run only as
-[Moves](#moves) says: a refused credential ends it with `CredentialRefused`,
-and everything else fails the move and keeps the run going.
+[Moves](#moves) says: a refused credential ends it with `CredentialRefused`
+when the old session has already ended, and a Connector key's 403 always
+does. Everything else fails the move and keeps the run going.
 
 The core turns the outcome into the client's next step, as
 [Running](#running) and [Ending a session](#ending-a-session) say. A device
@@ -725,7 +760,7 @@ whether the attempt reached `up`, so the transport doesn't report that.
 **What a transport does, and doesn't.** Within a run, a transport tries its
 own paths in order, falls back, and moves between them. It may remember what
 it learned across runs, such as a path to skip for a while. A transport never
-fetches a credential, waits out the backoff, retries a failed run, or decides
+fetches a credential from the source, waits out the backoff, retries a failed run, or decides
 a terminal state: those belong to the core.
 
 A transport reads from and writes to the device only during a run. When a run
@@ -798,7 +833,7 @@ MAY run against a scripted transport that meets the
 [transport interface](#transport-interface). The Session scenarios, and each
 transport's own, run against the real transport. The move scenarios
 (SESSION-01's move clause, SESSION-04 to SESSION-07, SESSION-10 to
-SESSION-13 and CRED-11's move clause) apply only to a transport that moves. The test provider can:
+SESSION-14 and CRED-11's move clause) apply only to a transport that moves. The test provider can:
 
 - accept a configured token and VPC, and refuse others;
 - assign a configured prefix and advertise configured routes, and send a new
@@ -882,8 +917,9 @@ Each transport document lists what else its test provider can do.
 | SESSION-09 | A session ended with reason 3 outside a move reports `down` and reconnects with backoff |
 | SESSION-10 | During a move, the old session ending with reason 0, with no `SESSION_END`, or with a reset doesn't reconnect when the move completes within 5 seconds |
 | SESSION-11 | During a move, the old session ending with reason 2 abandons the move and acts as reason 2 |
-| SESSION-12 | A move whose new session is refused with a contract version, a 404, or no IPv6 prefix keeps the old session and the run, and a move whose new session refuses the credential closes both sessions, reports `down` with `CredentialRefused` and reconnects after the backoff |
+| SESSION-12 | A move whose new session is refused with a contract version, a 404, a 401, or a 403 of any source but a Connector key, or assigns no IPv6 prefix, or whose source fails to supply a credential, keeps the old session and the run without a reconnect. A move whose new session refuses the credential after the old session ended reports `down` with `CredentialRefused` and reconnects after the backoff |
 | SESSION-13 | During a move, the new session ending with reason 2 before the move completes closes the old session and acts as reason 2 |
+| SESSION-14 | Every move asks the credential source for a credential, and its new session carries the one the source returns then, not the attempt's |
 
 ### Devices
 
