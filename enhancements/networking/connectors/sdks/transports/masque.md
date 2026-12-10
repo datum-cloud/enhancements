@@ -1,6 +1,6 @@
 # Datum Connect SDK contract: MASQUE transport
 
-**Status:** draft, part of contract version 0.2.
+**Status:** draft, part of contract version 0.3.
 
 This document defines the MASQUE transport of the
 [Datum Connect SDK contract](../contract.md). The client speaks CONNECT-IP
@@ -144,7 +144,7 @@ How MASQUE meets the contract's
 | Way the run ends | Outcome |
 |------------------|---------|
 | The core stopped the run | `Stopped` |
-| 401 or 403, on the attempt's session or on a move's new session | `CredentialRefused` |
+| 401 or 403, on the attempt's session or on a move's new session | `CredentialRefused(status)` |
 | 400 with `galactic-contract-versions` on the attempt's session | `IncompatibleContract(versions)` |
 | No IPv6 prefix within the wait on the attempt's session, or a network update with none | `NoAssignment` |
 | 400 without that header, 404 or 421 on the attempt's session; any other refusal on the last path, which is HTTP/2, or HTTP/3 when `http` is `h3` | `ProviderStatus(status)` |

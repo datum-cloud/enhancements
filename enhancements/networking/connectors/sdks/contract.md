@@ -1,6 +1,6 @@
 # Datum Connect SDK contract
 
-**Status:** draft, contract version 0.2.
+**Status:** draft, contract version 0.3.
 
 This document defines what the Datum Connect SDK does: the objects it
 exposes, the client's states and how it moves between them, how it handles
@@ -26,6 +26,7 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 ## Contents
 
 - [Scope](#scope)
+- [Changes from 0.2](#changes-from-02)
 - [Changes from 0.1](#changes-from-01)
 - [Object model](#object-model)
 - [Client lifecycle](#client-lifecycle)
@@ -61,6 +62,24 @@ is optional and platform-specific.
 Out of scope for this version: transports other than MASQUE, a connection
 profile fetched from Datum's API, IPv4, and DNS servers assigned by the
 provider. A userspace mode is an [open question](#open-questions).
+
+## Changes from 0.2
+
+Version 0.3 is not compatible with 0.2, because a 0.2 SDK lacks the new
+credential source. Nothing changes on the wire (see
+[Contract version](#contract-version)). Version 0.3:
+
+- adds the [Connector key](#connector-key) credential source, which signs a
+  galactic `dck1` token with an Ed25519 key for every attempt;
+- retries a Connector key refused with 401 until a propagation deadline, and
+  revokes one refused with 403 at once (see
+  [Refusals of a Connector key](#refusals-of-a-connector-key)). Every other
+  source keeps the refetch-once rule;
+- describes 401 as every refusal of a credential the provider didn't accept,
+  not only an expired one;
+- carries the HTTP status in the transport's `CredentialRefused` outcome, so
+  the core can tell 401 from 403;
+- adds CRED-07 to CRED-14, bringing the total to 83 scenarios.
 
 ## Changes from 0.1
 
@@ -144,8 +163,8 @@ idiomatic:
 
 | Kind | Meaning | Client behavior |
 |------|---------|-----------------|
-| `CredentialRefused` | The provider refused the credential | Refetch once, then `Revoked` if refused again |
-| `Revoked` | The credential stays refused | Terminal |
+| `CredentialRefused` | The provider refused the credential, with its HTTP status | Refetch once, then `Revoked` if refused again. A [Connector key](#refusals-of-a-connector-key) retries a 401 until a deadline and revokes on a 403 |
+| `Revoked` | The credential stays refused, or a Connector key is refused for its VPC | Terminal |
 | `Replaced` | Another client took over this connector | Terminal |
 | `IncompatibleContract` | The provider doesn't support the contract version the SDK meets. Carries the versions the provider supports | Terminal |
 | `NetworkChanged` | The client ended a tunnel because the host network changed | Reported with a `down` event, never terminal |
@@ -207,10 +226,11 @@ No other failure ends the run. Each attempt:
 |---------|---------------|
 | `Revoked`, `Replaced` or `IncompatibleContract` | Report the terminal state and end the run with that error |
 | The host network changed | Report `down` with `NetworkChanged`, reset the backoff, reconnect at once |
-| `CredentialRefused` before the tunnel came up, first time | Fetch the credential again. The same credential revokes. A different one is tried at once, without a backoff wait |
-| `CredentialRefused` before the tunnel came up, with a refetched credential | Report `revoked` and end the run with `Revoked` |
+| `CredentialRefused` before the tunnel came up, first time, from any source but a Connector key | Fetch the credential again. The same credential revokes. A different one is tried at once, without a backoff wait |
+| `CredentialRefused` before the tunnel came up, with a refetched credential, from any source but a Connector key | Report `revoked` and end the run with `Revoked` |
+| `CredentialRefused` from a Connector-key source: any 401 or 403 before the tunnel came up, or a 403 after it | As [Refusals of a Connector key](#refusals-of-a-connector-key) says |
 | The provider ended the session because of its credential, or another session of this client took over | As [Ending a session](#ending-a-session) describes for reasons 2 and 3 |
-| Anything else, including `CredentialRefused` after the tunnel came up | Report `down` with the error, wait out the backoff, reconnect |
+| Anything else, including `CredentialRefused` after the tunnel came up, other than a Connector key's 403 | Report `down` with the error, wait out the backoff, reconnect |
 
 ### Backoff
 
@@ -276,6 +296,7 @@ pick up a rotated one. The SDK MUST offer:
 | Environment | Reads an environment variable on every attempt |
 | Callback | Asks application code, which may work asynchronously |
 | Grant | Reads a [grant](#grant), from a file or an environment variable, on every attempt |
+| Connector key | Signs a new token with an Ed25519 key on every attempt (see [Connector key](#connector-key)) |
 
 An empty credential is an error, whatever the source.
 
@@ -295,6 +316,103 @@ Text that is not a JSON object is a bare credential. The `vpc` field lets an
 application take the VPC from the grant.
 
 The SDK MUST NOT log a credential, a grant, or an authorization header.
+
+### Connector key
+
+A Connector key is an Ed25519 key pair that a platform resource authorizes
+for one VPC. The client keeps the private key and, for every attempt, signs
+a short-lived token with it, instead of fetching a token that someone else
+issued.
+
+Galactic defines the token format, `dck1`, in
+[Authorized keys](https://github.com/datum-cloud/galactic/blob/809909c3e84e7486467d13b90c5f3ad22061aad2/docs/edge/masque-authority.md#authorized-keys),
+and its code carries a
+[test vector](https://github.com/datum-cloud/galactic/blob/809909c3e84e7486467d13b90c5f3ad22061aad2/internal/edge/masque/authority/keytoken_test.go)
+for clients. This contract does not restate the format. The SDK builds
+tokens as galactic defines them, and a change to the format is galactic's
+to make.
+
+The source takes these inputs:
+
+| Input | Meaning |
+|-------|---------|
+| `seed` | Required. The key's 32-byte Ed25519 private key seed, as in [RFC 8032](https://datatracker.ietf.org/doc/html/rfc8032) |
+| `keyId` | Required. The key's ID: the lowercase hex of its 32-byte public key, which the token carries as `key`. The SDK checks it against the seed, so a seed for another key is caught when the client is created |
+| `vpc` | Required. The VPC the key is authorized for, as `namespace/name` |
+| `propagation` | How long a 401 is retried before the key counts as revoked. Default 30 seconds (see [Refusals of a Connector key](#refusals-of-a-connector-key)) |
+
+Creating a client with a Connector-key source fails with `InvalidConfig`
+when the seed is not 32 bytes, `keyId` is not the lowercase hex of the
+seed's public key, the source's `vpc` differs from the client's
+[`vpc`](#configuration), the host of the client's `authority` is an IP
+address, or `propagation` is not positive.
+
+For every attempt, also on a refetch, the source returns a new token whose
+members are:
+
+| Member | Value |
+|--------|-------|
+| `key` | `keyId` |
+| `vpc` | The source's `vpc` |
+| `aud` | The host of the client's `authority`, lowercase, without a port. Never `endpoint` or `serverName` |
+| `iat` | The current time, in Unix seconds |
+| `exp` | Later than `iat`, and at most 300 seconds after it |
+| `nonce` | At least 16 bytes from a cryptographically secure random generator, new for each token |
+
+Because every token is new, two tokens from this source are never the same
+credential (CRED-01). A refetch after a refusal always returns a different
+credential, so CORE-09 never applies to this source.
+
+The authority and the VPC come from the client's configuration, as for every
+other source. Publishing them on the platform resource that authorizes the
+key, so an SDK can be configured from that resource, is an
+[open question](#open-questions).
+
+The SDK MUST NOT log the seed, or a token the source signed.
+
+#### Refusals of a Connector key
+
+A Connector-key source does not follow the refetch-once rule of
+[Running](#running). Galactic answers 401 for a key it doesn't know yet, and
+it learns of a newly authorized key only when it next syncs authorized keys,
+which it does every 2 seconds. A 401 can therefore mean "not yet" rather than
+"never". The default `propagation`, 30 seconds, is 15 times that interval,
+which leaves room for the platform to write the authorization before galactic
+syncs it.
+
+| Refusal | Client action |
+|---------|---------------|
+| 401 before the tunnel came up, before the deadline | Report `down` with `CredentialRefused`, wait as below, and try again with a new token |
+| 401 before the tunnel came up, at or after the deadline | Report `revoked` and end the run with `Revoked` |
+| 403, on the attempt's session or on a move's new session | Report `revoked` and end the run with `Revoked`, without trying again |
+
+The deadline:
+
+- **Opens** at the first 401 since the client started or since a tunnel last
+  came up, and is `propagation` after that 401. A tunnel that comes up closes
+  it, so a later 401 gets a full `propagation` again.
+- **Paces the retries.** The wait after the first 401 is 1 second, and it
+  doubles after each further 401, up to 8 seconds. No wait ends after the
+  deadline: the last one is cut short, so the client always tries once at
+  the deadline. With the default, the client tries about 1, 3, 7, 15, 23 and
+  30 seconds after the first 401.
+- **Stays put** when anything else happens before it. Other failures follow
+  their own rules and [backoff](#backoff). A network change cuts a wait
+  short, as it does any backoff wait, and reconnects at once. Neither moves
+  the deadline.
+
+Galactic answers 403 to a key token when the key is authorized, but for
+another VPC. A new token can't fix that, so the client stops at once. The
+client can't tell this 403 from others, so it treats every 403 of a key token
+as final.
+
+A 401 after the tunnel came up, on a move's new session, follows
+[Moves](#moves) as for every source: the client reports `down`, waits out
+the backoff and reconnects. When the provider ends a session with reason 2,
+for example because the key's authorization was disabled or deleted, the
+client acts as [Ending a session](#ending-a-session) says. In both cases a 401 on the next
+attempt opens the deadline, so a key that stays refused ends in `revoked`
+once the deadline passes.
 
 ## Session
 
@@ -338,7 +456,7 @@ Every session request carries:
 | `capsule-protocol` | `?1` |
 | `authorization` | `Bearer <token>` |
 | `galactic-vpc` | `vpc` |
-| `galactic-contract-version` | The contract version the SDK meets, such as `0.2` |
+| `galactic-contract-version` | The contract version the SDK meets, such as `0.3` |
 | `galactic-client-id` | A random identifier for this client: 16 random bytes in unpadded base64url, 22 characters. The client generates it when it is created and sends the same one on every session, so a new client gets a new one |
 | `galactic-sdk-version` | Optional. The SDK's build version, for diagnostics |
 
@@ -357,7 +475,8 @@ not compatible. A request without a version, or with one the provider doesn't
 support, is refused as described in [Refusals](#refusals).
 
 While clients meeting `0.1` remain, the provider SHOULD support both versions,
-and sends `SESSION_END` only on sessions whose request carried `0.2`. A
+and sends `SESSION_END` only on sessions whose request carried `0.2` or
+later. A
 provider that drops `0.1` refuses those clients as described above, and they
 stop in `incompatible`. It SHOULD drop `0.1` only once its count of sessions
 by contract version shows no `0.1` clients remain.
@@ -369,6 +488,10 @@ client share a connector, each takeover ends the other's session with reason
 on one connector is a misconfiguration, and the `0.2` client stops rather than
 fight for it.
 
+Version `0.3` changes nothing on the wire: its requests, capsules and
+refusals are those of `0.2`. A provider that supports `0.2` can add `0.3`
+with no other change, and SHOULD support both while `0.2` clients remain.
+
 `galactic-sdk-version` names the SDK build, such as a release tag, so the
 provider can count and diagnose sessions by build. The SDK SHOULD send it. The
 provider MUST NOT refuse a request because it is missing or because of its
@@ -378,11 +501,15 @@ value: compatibility is decided by the contract version alone.
 
 | Provider response | Meaning | Client action |
 |-------------------|---------|---------------|
-| 401 | The credential expired | `CredentialRefused`. End the attempt without trying another path |
+| 401 | The provider didn't accept the credential: it is unknown, malformed, badly signed, expired, or meant for another provider. For a [Connector key](#connector-key), it may also be a key the provider doesn't know yet | `CredentialRefused`. End the attempt without trying another path |
 | 403 | The credential was rotated, disabled or retired, or the VPC doesn't match | `CredentialRefused`. End the attempt without trying another path |
 | 400 with a `galactic-contract-versions` header | The provider doesn't support the request's contract version. The header lists the versions it supports, comma-separated | `IncompatibleContract`, carrying the supported versions, without trying another path |
 | 400 without that header, 404, 421 | A configuration problem | `ProviderStatus`. End the attempt without trying another path |
 | Any other refusal, or a connection failure | | As the transport document says: try its next path when it has one and is allowed to. Otherwise end the attempt: a refusal as `ProviderStatus`, a connection failure as a transient failure |
+
+A `CredentialRefused` then follows [Running](#running): the client refetches
+the credential once for most sources, and follows
+[Refusals of a Connector key](#refusals-of-a-connector-key) for a key.
 
 A transport document may add rows, such as a status that sends the client to
 its next path.
@@ -474,7 +601,9 @@ A move:
    exception is a refused credential, which ends the tunnel as
    `CredentialRefused` after the tunnel came up: the client closes both
    sessions, reports `down`, waits out the backoff, and reconnects with the
-   credential the source then returns.
+   credential the source then returns. A Connector key refused with 403
+   instead ends the run with `Revoked`, as
+   [Refusals of a Connector key](#refusals-of-a-connector-key) says.
 3. **Is cancelled** by a network change, which ends both sessions and
    reconnects at once.
 
@@ -576,7 +705,7 @@ Reports after the run has ended are ignored.
 | Outcome | When |
 |---------|------|
 | `Stopped` | The core stopped the run |
-| `CredentialRefused` | The provider refused the credential, on the attempt's session or on a move's new session |
+| `CredentialRefused(status)` | The provider refused the credential with 401 or 403, on the attempt's session or on a move's new session |
 | `IncompatibleContract(versions)` | The provider refused the contract version |
 | `NoAssignment` | The attempt's session delivered no address, or anything else the transport needs before `up` |
 | `ProviderStatus(status)` | Any other refusal that ends the attempt, on its last path |
@@ -658,7 +787,8 @@ host by itself.
 ## Logging
 
 The SDK SHOULD let the caller supply a logger. The SDK MUST NOT log
-credentials, grants or authorization headers, at any level.
+credentials, grants, Connector-key seeds or authorization headers, at any
+level.
 
 ## Conformance
 
@@ -667,8 +797,8 @@ transport document it implements. The Core, Credentials and Devices scenarios
 MAY run against a scripted transport that meets the
 [transport interface](#transport-interface). The Session scenarios, and each
 transport's own, run against the real transport. The move scenarios
-(SESSION-01's move clause, SESSION-04 to SESSION-07 and SESSION-10 to
-SESSION-13) apply only to a transport that moves. The test provider can:
+(SESSION-01's move clause, SESSION-04 to SESSION-07, SESSION-10 to
+SESSION-13 and CRED-11's move clause) apply only to a transport that moves. The test provider can:
 
 - accept a configured token and VPC, and refuse others;
 - assign a configured prefix and advertise configured routes, and send a new
@@ -680,7 +810,10 @@ SESSION-13) apply only to a transport that moves. The test provider can:
 - end the old session when a new one for the same connector is admitted;
 - report which paths it admitted, in order;
 - support a configured set of contract versions, and report the version
-  headers each request carried.
+  headers each request carried;
+- verify Connector-key tokens as galactic does, for a configured public key,
+  VPC and host, and refuse a known key with 401 until a configured time, or
+  with 403, and report when each attempt arrived.
 
 Each transport document lists what else its test provider can do.
 
@@ -725,6 +858,14 @@ Each transport document lists what else its test provider can do.
 | CRED-04 | Environment and callback sources |
 | CRED-05 | A grant and a bare credential are both read |
 | CRED-06 | The grant's VPC is available to the application |
+| CRED-07 | A Connector-key source signs a token for every attempt that galactic's rules accept, with `aud` from the host of `authority` even when `endpoint` or `serverName` differs, `exp` at most 300 seconds after `iat`, and a new nonce each time; galactic's test vector signs byte for byte |
+| CRED-08 | Creating a client with a Connector-key source fails with `InvalidConfig` for a seed that is not 32 bytes, a `keyId` that doesn't match the seed, a source VPC that differs from the client's, an IP-address authority, or a `propagation` that is not positive |
+| CRED-09 | A Connector key refused with 401 reports `down` with `CredentialRefused`, retries with a new token after waits of 1, 2, 4 and 8 seconds, and reports `up` when the provider accepts it before the deadline |
+| CRED-10 | A Connector key still refused with 401 at the deadline is tried once at the deadline, then reports `revoked` and ends the run with `Revoked`, for the default deadline and a configured one |
+| CRED-11 | A Connector key refused with 403, on the attempt's session or on a move's new session, reports `revoked` and ends the run with `Revoked` without another attempt |
+| CRED-12 | A network change during a Connector key's retry wait reconnects at once and doesn't move the deadline |
+| CRED-13 | A tunnel that comes up closes the deadline: a 401 after a later reconnect gets a full `propagation` again |
+| CRED-14 | The SDK never logs a Connector-key seed or a token it signed |
 
 ### Session
 
@@ -759,3 +900,8 @@ These need a decision before the contract reaches version 1:
 1. **Userspace mode.** Server applications usually can't create a virtual
    interface. Reaching the gVPC through connections the SDK opens and accepts
    on the application's behalf needs its own part of the contract.
+2. **Configuring a Connector key from the platform.** A
+   [Connector key](#connector-key) takes its authority and VPC from the
+   client's configuration. The platform resource that authorizes the key
+   could publish both, so an SDK can be configured from that resource alone.
+   That needs the resource to be defined first.
