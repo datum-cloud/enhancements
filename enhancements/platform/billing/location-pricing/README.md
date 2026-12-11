@@ -62,18 +62,18 @@ One-off fees stay for what the catalog really doesn't cover.
 
 ### What the Catalog Needs
 
-The Q4 2026 service catalog lists 25 SKUs. Its "Tax Sourcing" column puts
-11 of them at the **facility location**:
+The Q4 2026 service catalog lists 27 SKUs. Its "Tax Sourcing" column puts
+10 of them at the **facility**, as a Stripe performance location:
 
 | Category | SKUs | How they're billed |
 |---|---|---|
 | Colocation | COLO-RACK, COLO-CAGE-BUILD, COLO-STRUCTURED-CABLING, COLO-RACK-SETUP | Rack space monthly; build-out, cabling and rack setup once per project |
 | Power | PWR-PORT, PWR-COMMIT, PWR-OVERAGE, PWR-SETUP | Ports and committed kW monthly; overage metered; setup once, passed through at cost |
 | Interconnect | XCONN, XCONN-INSTALL | Cross connects monthly; install once |
-| Bare metal | BM-SETUP | Once per server |
 
-Two more, BM-B300-USAGE and BM-B300-COMMIT, are taxed at the customer's
-location, but the catalog says "Order specifies server type and location".
+The five bare metal SKUs (usage and committed for each server type, and
+BM-SETUP) are taxed at the customer's location, but the catalog says "Order
+specifies server type and location".
 
 The rest are taxed at the customer's location and aren't tied to a place we
 sell from: cloud usage (data transfer, DNS, load balancers, tunnels, compute,
@@ -89,8 +89,9 @@ The catalog also says:
 - **Lines need a little detail.** For COLO-RACK-SETUP, "Rack type (GPU, CPU,
   Network) goes in the invoice line description". Bare metal orders name a
   server type.
-- **Rack space, cross connects and committed bare metal prorate their first
-  month**, which contracts billed on the account's invoice day already do.
+- **Rack space, cross connects and committed bare metal bill monthly in
+  advance**, and prorate only for a month-end start or an agreed alignment.
+  When each service bills is outside this proposal.
 
 ### What We Have Today
 
@@ -114,8 +115,8 @@ everything at the customer's address.
 
 - Every product in the Q4 catalog can be sold from the catalog at any
   facility, with no one-off fees.
-- One catalog product per SKU, whatever the number of facilities. Adding a
-  facility doesn't add products.
+- One catalog price per SKU, whatever the number of facilities. Adding a
+  facility doesn't add catalog prices.
 - A price can differ by facility where it needs to, and stay the same where
   it doesn't.
 - A contract can include the same product at several facilities, each with
@@ -189,10 +190,14 @@ it's sold at, and its amount at each:
 - **Priced on the order form.** A $0 amount, as today, means staff must enter
   the customer's amount on the contract, at whatever facility.
 
-A price keeps one SKU, one tax code and one product in Stripe, whatever the
-number of facilities. Prices can't change once published, so a new facility
-amount means a new version of the price, as any price change does today. The
-new version keeps its SKU.
+A price keeps one SKU and one tax code, whatever the number of facilities.
+Prices can't change once published, so a new facility amount means a new
+version of the price, as any price change does today. The new version keeps
+its SKU.
+
+In Stripe, a price taxed at the customer's address keeps one Product. A price
+taxed by facility gets a Product for each facility it's sold at, which
+stripe-provider makes. [Tax by Facility](#tax-by-facility) says why.
 
 Usage prices already have rates by dimension; [Usage at a
 Facility](#usage-at-a-facility) covers them.
@@ -237,45 +242,80 @@ or at the facility's. The catalog's "Tax Sourcing" column says which, for
 each SKU.
 
 Stripe Tax can tax a single invoice line at a given address: a **performance
-location**, a saved address that a line item points to so Stripe taxes it
-there instead of at the customer's address. It's meant for goods and services
-delivered at a physical place, it's per line, and Stripe lists invoices among
-the places it can be used. So one invoice can carry lines taxed in several
-jurisdictions, and we don't need an invoice per facility.
+location**, a saved address that makes Stripe tax a line there instead of at
+the customer's address. It's meant for goods and services delivered at a
+physical place. One invoice can carry lines taxed in several jurisdictions,
+so we don't need an invoice per facility.
 
-Each facility gets a performance location in Stripe, made by stripe-provider
-from the facility's address, as it makes Stripe Products from catalog prices.
-stripe-provider writes every Stripe invoice line ([Writing Our Own Stripe
-Invoices][stripe-invoicing]), so a line for a price taxed by facility points
-to its facility's performance location. Previews do the same, so staff see
-each line's tax at its facility before a contract is saved.
+On an invoice, the location comes from the Stripe Product behind the line.
+An invoice line has no location of its own. So each facility gets a
+performance location in Stripe, and each price taxed by facility gets a
+Stripe Product per facility that points to it. stripe-provider makes both,
+as it makes Stripe Products from catalog prices today, and writes each line
+against the Product for its facility ([Writing Our Own Stripe
+Invoices][stripe-invoicing]). Previews do the same, so staff see each line's
+tax at its facility before a contract is saved.
 
-The tax code must allow it. Stripe rejects a performance location on a tax
-code that doesn't take one, such as digital services. Finance's tax codes for
-colocation, power, cross connects and setup work have to be ones that do. The
-facility's address must also be in a country where Stripe Tax covers all
-sales.
+Three things follow:
+
+- **The tax code must allow a location.** Stripe rejects one on a code that
+  doesn't take it, such as the IaaS code the catalog gives cloud and bare
+  metal. Those lines follow the customer, as the catalog says they should.
+- **We must be registered where the facility is.** Stripe collects tax only
+  in states where we have a registration, so each facility's state needs one
+  before its lines are taxed.
+- **A line with its own tax code has no Product.** stripe-provider writes a
+  line whose tax code staff changed without a Product, so it can't carry a
+  location and is taxed at the customer's address. See [Open
+  Questions](#open-questions).
+
+#### What We Tested
+
+On 2026-12-11 we tested the catalog's tax codes in a Stripe sandbox, with a
+customer in New York, facilities in Oak Brook, Illinois and Dallas, Texas
+(placeholder addresses), and registrations in both states.
+
+| Tax code | Catalog products | At the Illinois facility | At the Texas facility |
+|---|---|---|---|
+| General - Services (`txcd_20030000`) | COLO-RACK, PWR-PORT, PWR-COMMIT, PWR-OVERAGE | Exempt | Exempt |
+| Installation of Hardware - Permanent (`txcd_20020010`) | COLO-CAGE-BUILD, COLO-STRUCTURED-CABLING, PWR-SETUP | Exempt | Exempt |
+| Installation of Hardware - Nonpermanent (`txcd_20020009`) | COLO-RACK-SETUP, XCONN-INSTALL | Exempt | Taxed at 8.25% |
+| Nontaxable (`txcd_00000000`) | XCONN | Never taxed | Never taxed |
+| General - Tangible Goods (`txcd_99999999`), as a control | None | Taxed at 7.75% | Taxed at 8.25% |
+
+- The control line shows the facility's address overrides the customer's:
+  a New York customer was charged Illinois or Texas tax on it.
+- The same result came back from the Tax API, an invoice preview and a
+  finalized invoice. One invoice held lines at both facilities and cloud
+  lines that followed the customer.
+- Every facility tax code in the catalog accepts a location. Nontaxable is
+  never taxed, so a location does nothing for cross connects.
+- An invoice shows a tax rate only on a line that's taxed. A line that's
+  exempt at its facility shows nothing, so the facility in the line's name
+  is the only place a customer sees it.
 
 This differs from [stripe-provider's invoicing design][stripe-provider-invoicing],
 which says Stripe's performance locations can't be used for this and leans
-towards an invoice per facility instead. Stripe's guide says any line whose
-tax code allows a performance location can carry one, on invoices too, and
-lines on one invoice can be taxed at different locations ([Stripe: Tax
-in-person sales at a specific location][stripe-performance-location]). The
-`tax.location` (`Customer` or `Facility`) that design plans on
+towards an invoice per facility instead. Stripe's guide says a tax code that
+allows a performance location can have one on invoices too, and lines on one
+invoice can be taxed at different locations ([Stripe: Tax in-person sales at
+a specific location][stripe-performance-location]). The test above confirms
+it. The `tax.location` (`Customer` or `Facility`) that design plans on
 `ServicePricing` is the same setting this proposal uses. Once this is
 accepted, stripe-provider's design is updated to match: a performance
-location per facility, and no invoice per facility.
+location per facility, a Product per price and facility, and no invoice per
+facility.
 
 ### Usage at a Facility
 
 PWR-OVERAGE is metered and taxed by facility. A usage price can already set a
 rate per value of one of its meter's dimensions, so once the power meter
 carries the facility, the price can have a rate per facility. The invoice
-then needs one usage line per facility, so each can be taxed where it is.
+then needs one usage line per facility, each on the Stripe Product for its
+facility, so each can be taxed where it is.
 
-Bare metal usage (BM-B300-USAGE) is taxed at the customer's address, but
-showing its facility on the line would match the order form.
+Bare metal is taxed at the customer's address, and its tax code can't take a
+location. Showing its facility on the line would still match the order form.
 
 ### What Customers See
 
@@ -325,7 +365,8 @@ price versions, taxed at the customer's address, until it's amended.
 | Risk | Mitigation |
 |---|---|
 | A line is taxed in the wrong jurisdiction | Finance signs off each facility's address and each tax code. The contract preview shows tax per line, at its facility, before a contract is saved. |
-| Stripe's performance locations don't cover rack space or power | Confirm with Stripe and finance before building the tax part. Facilities, catalog prices by facility and contract lines are useful without it. |
+| A state taxes a product differently from what finance expects | The sandbox test gives the result for each tax code in each facility's state, and is run again for each new facility. Finance confirms the results before tax by facility is switched on. |
+| A facility line is taxed at the customer's address because it has no location | stripe-provider refuses to write a line for a price taxed by facility without its facility's Product. |
 | Staff pick the wrong facility | The editor shows the facility on every line, and the preview and the customer's contract card repeat it. |
 | The catalog grows unreadable | One price per product, with facility amounts inside it, instead of one price per product per facility. |
 | Old contracts break | A facility is optional on every line, and nothing existing gets one. |
@@ -339,7 +380,7 @@ docs once this is agreed.
 |---|---|
 | billing | A facility list. `ServicePricing` fees get the facilities they're sold at, amounts by facility, and a tax location (customer or facility). An Offer's fees are keyed by price and facility, with a facility and a note per line. `status.contract` and `status.prices` show facilities. Validation: a facility must exist and the price must be sold there. |
 | openmeter-provider | One rate card item per price and facility, with the facility in its metadata. |
-| stripe-provider | A Stripe performance location per facility. Invoice lines carry the facility in their name, description and metadata, and point to the facility's performance location when their price is taxed by facility. Previews do the same. |
+| stripe-provider | A Stripe performance location per facility, and a Stripe Product per price and facility for prices taxed by facility. Invoice lines carry the facility in their name, description and metadata, and are written against their facility's Product. Previews do the same. |
 | staff-portal | Facilities in the contract editor and the price list, more than one row per price, a note per line. A page listing facilities. |
 | cloud-portal | Facilities on the Pricing list, the contract card and the upcoming invoices. |
 | datumctl billing, Patch | Usage and prices by facility. |
@@ -357,13 +398,14 @@ by facility are left out until a price needs one.
    OpenMeter rate card items. Invoice lines show the facility in their name.
 3. **Customer views.** The cloud portal's Pricing list, contract card and
    upcoming invoices by facility.
-4. **Tax by facility.** Once Stripe and finance confirm the tax codes and
-   addresses: a performance location per facility, used on every line
+4. **Tax by facility.** Once finance confirms each facility's address and
+   has a Stripe registration in its state: a performance location per
+   facility and a Product per price and facility, used on every line
    stripe-provider writes for a price taxed by facility.
 5. **Usage by facility.** When the power meter carries the facility,
    PWR-OVERAGE gets a rate per facility.
 
-Steps 1 to 3 need nothing from Stripe and help on their own: the catalog
+Steps 1 to 3 change nothing in Stripe and help on their own: the catalog
 stops multiplying, and contracts stop needing one-off fees for a second
 facility.
 
@@ -376,11 +418,17 @@ facility.
 - **Do prices actually differ by facility?** The catalog doesn't say. This
   is settled before [step 1](#rollout). If they never do, the catalog only
   says where a product is sold, and amounts stay on the contract line.
-- **Stripe tax codes and performance locations.** Which tax codes finance
-  picks for rack space, power, cross connects and setup work, and whether
-  Stripe confirms each can take a performance location.
-- **Bare metal.** Is BM-B300 taxed at the customer's location even though the
-  order names a facility, as the catalog says?
+- **The two install codes.** In Texas, Stripe taxes the nonpermanent install
+  code (rack setup, cross connect install) and exempts the permanent one
+  (cage build, structured cabling, power setup). Finance confirms the split
+  is intended.
+- **Cross connects.** On the Nontaxable code they're never taxed, at any
+  facility. If a future facility's state should decide, they need a taxable
+  code.
+- **Lines with their own tax code.** A line whose tax code staff changed is
+  written without a Product, so it can't be taxed at its facility. Either
+  stripe-provider makes a Product for the changed code and facility, or the
+  editor doesn't allow a tax code change on a line taxed by facility.
 - **Power overage metering.** Peak kW or kWh (the catalog says "Confirm
   unit"), and how the meter will report its facility.
 
@@ -389,19 +437,23 @@ facility.
 - 2026-11-21: Proposed, from the Q4 2026 service catalog.
 - 2026-11-22: Line notes made free text. Reconciled with stripe-provider's
   invoicing design, and added how existing prices and contracts move.
+- 2026-12-11: Updated for finance's tax codes and a Stripe sandbox test of
+  performance locations. A price taxed by facility now needs a Stripe
+  Product per facility.
 
 ## Drawbacks
 
 - It's work across billing, both providers and both portals, for products
   only some customers buy.
-- Tax by facility depends on Stripe confirming performance locations for our
-  tax codes.
+- Tax by facility multiplies Stripe Products: one per facility for each
+  price taxed there. stripe-provider makes them and staff never see them.
 
 ## Alternatives
 
 - **A catalog price per product per facility.** Works today with no code. The
-  catalog grows by every facility, prices drift apart, a contract still can't
-  hold the same product twice, and tax stays at the customer's address.
+  catalog grows by every facility, prices drift apart, and a contract shows
+  the same product as unrelated prices. Tax stays at the customer's address
+  until each price's Stripe Product is given its facility.
 - **One-off contract fees for every facility after the first.** Works today.
   Loses the SKU, tax code and reporting, and is exactly what the catalog is
   meant to replace.
