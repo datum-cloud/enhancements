@@ -211,9 +211,9 @@ The billing platform aims to support the following scenarios:
 
 ### Planned
 
-- **[Pricing by Location](./location-pricing/)**: facilities in the catalog,
-  contract lines at a facility, and tax at the facility's address, for
-  colocation, power, cross connects and bare metal
+- **[Pricing by Location](./location-pricing/)**: Milo Locations in the
+  catalog, Offer lines at a location, and tax at the address of the
+  location's facility, for colocation, power, cross connects and bare metal
 - **Budget Management & Alerts**
 - **Hierarchical Billing**: sub-accounts for resellers and channel partners
 - **Multi-Currency**
