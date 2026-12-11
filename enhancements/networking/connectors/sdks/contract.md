@@ -1,6 +1,6 @@
 # Datum Connect SDK contract
 
-**Status:** draft, contract version 0.4.
+**Status:** draft, contract version 0.3.
 
 This document defines what the Datum Connect SDK does: the objects it
 exposes, the client's states and how it moves between them, how it handles
@@ -26,7 +26,6 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
 ## Contents
 
 - [Scope](#scope)
-- [Changes from 0.3](#changes-from-03)
 - [Changes from 0.2](#changes-from-02)
 - [Changes from 0.1](#changes-from-01)
 - [Object model](#object-model)
@@ -64,25 +63,6 @@ Out of scope for this version: transports other than MASQUE, a connection
 profile fetched from Datum's API, IPv4, and DNS servers assigned by the
 provider. A userspace mode is an [open question](#open-questions).
 
-## Changes from 0.3
-
-Version 0.4 is not compatible with 0.3, because a 0.3 SDK ends a working
-tunnel when a move's new session refuses the credential. Nothing changes on
-the wire (see [Contract version](#contract-version)). Version 0.4:
-
-- asks the credential source for a credential on every [move](#moves), not
-  only on every attempt, so a short-lived credential that expired since the
-  attempt began isn't sent;
-- makes a refused credential on a move's new session, or a source that fails
-  to supply one, only fail the move while the old session is up. It still
-  ends the tunnel when the old session has already ended, and a Connector key
-  refused with 403 still ends the run with `Revoked`;
-- lets a transport ask the core for each move's credential, and tells it
-  whether the credential comes from a Connector key;
-- has MASQUE try the next move back after the `Retry-After` delay of a 503,
-  without doubling the wait;
-- adds SESSION-14, bringing the total to 84 scenarios.
-
 ## Changes from 0.2
 
 Version 0.3 is not compatible with 0.2, because a 0.2 SDK lacks the new
@@ -99,7 +79,18 @@ credential source. Nothing changes on the wire (see
   not only an expired one;
 - carries the HTTP status in the transport's `CredentialRefused` outcome, so
   the core can tell 401 from 403;
-- adds CRED-07 to CRED-14, bringing the total to 83 scenarios.
+- asks the credential source for a credential on every [move](#moves), not
+  only on every attempt, so a short-lived credential that expired since the
+  attempt began isn't sent;
+- makes a refused credential on a move's new session, or a source that fails
+  to supply one, only fail the move while the old session is up. It still
+  ends the tunnel when the old session has already ended, and a Connector key
+  refused with 403 still ends the run with `Revoked`;
+- lets a transport ask the core for each move's credential, and tells it
+  whether the credential comes from a Connector key;
+- has MASQUE try the next move back after the `Retry-After` delay of a 503,
+  without doubling the wait;
+- adds CRED-07 to CRED-14 and SESSION-14, bringing the total to 84 scenarios.
 
 ## Changes from 0.1
 
@@ -343,8 +334,8 @@ The SDK MUST NOT log a credential, a grant, or an authorization header.
 
 A Connector key is an Ed25519 key pair that a platform resource authorizes
 for one VPC. The client keeps the private key and, for every attempt and
-every move, signs a short-lived token with it, instead of fetching a token that someone else
-issued.
+every move, signs a short-lived token with it, instead of fetching a token
+that someone else issued.
 
 Galactic defines the token format, `dck1`, in
 [Authorized keys](https://github.com/datum-cloud/galactic/blob/809909c3e84e7486467d13b90c5f3ad22061aad2/docs/edge/masque-authority.md#authorized-keys),
@@ -480,7 +471,7 @@ Every session request carries:
 | `capsule-protocol` | `?1` |
 | `authorization` | `Bearer <token>` |
 | `galactic-vpc` | `vpc` |
-| `galactic-contract-version` | The contract version the SDK meets, such as `0.4` |
+| `galactic-contract-version` | The contract version the SDK meets, such as `0.3` |
 | `galactic-client-id` | A random identifier for this client: 16 random bytes in unpadded base64url, 22 characters. The client generates it when it is created and sends the same one on every session, so a new client gets a new one |
 | `galactic-sdk-version` | Optional. The SDK's build version, for diagnostics |
 
@@ -512,10 +503,9 @@ client share a connector, each takeover ends the other's session with reason
 on one connector is a misconfiguration, and the `0.2` client stops rather than
 fight for it.
 
-Versions `0.3` and `0.4` change nothing on the wire: their requests,
-capsules and refusals are those of `0.2`. A provider that supports `0.2` can
-add `0.3` and `0.4` with no other change, and SHOULD support each version
-while clients meeting it remain.
+Version `0.3` changes nothing on the wire: its requests, capsules and
+refusals are those of `0.2`. A provider that supports `0.2` can add `0.3`
+with no other change, and SHOULD support both while `0.2` clients remain.
 
 `galactic-sdk-version` names the SDK build, such as a release tag, so the
 provider can count and diagnose sessions by build. The SDK SHOULD send it. The

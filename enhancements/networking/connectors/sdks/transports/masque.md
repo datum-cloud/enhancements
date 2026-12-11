@@ -1,6 +1,6 @@
 # Datum Connect SDK contract: MASQUE transport
 
-**Status:** draft, part of contract version 0.4.
+**Status:** draft, part of contract version 0.3.
 
 This document defines the MASQUE transport of the
 [Datum Connect SDK contract](../contract.md). The client speaks CONNECT-IP
