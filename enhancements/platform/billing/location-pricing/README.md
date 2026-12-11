@@ -16,6 +16,8 @@ latest-milestone: "v0.x"
 - [Proposal](#proposal)
   - [User Stories](#user-stories)
   - [Locations and Facilities](#locations-and-facilities)
+    - [Which Locations Billing Accepts](#which-locations-billing-accepts)
+    - [A Place We Only Sell From](#a-place-we-only-sell-from)
   - [Catalog Prices by Location](#catalog-prices-by-location)
   - [Offer Lines](#offer-lines)
   - [Invoices](#invoices)
@@ -104,7 +106,7 @@ The catalog also says:
 | Offers | An Offer includes each price once, keyed by its name, with a quantity, discount, timing and number of periods. A customer price based on a list price can carry its own display name. |
 | Staff portal | The price list has one row per list price. A fee outside the catalog can be added any number of times. |
 | Tax | A price carries a Stripe tax code. Stripe Tax taxes every line at the customer's address. |
-| Locations | Milo has a `Location` resource (a location class, topology and coordinates), used by compute and the edge. It has no street address. |
+| Locations | Milo has a `Location` resource (a location class, topology and coordinates), used by compute and the edge. It has no street address. Datum's own Locations are declared on the platform control plane, service catalog copies the ones a project can use into that project, and a customer can declare Locations of their own. |
 | Facilities | fleet keeps internal `Facility` records, each pointing at a Location. They have no street address either. |
 
 So a customer with racks in Dallas and Chicago can't be put on one catalog
@@ -178,11 +180,62 @@ never do, and no catalog price, Offer or invoice names one. Tax is the only
 part of billing that needs a facility, for its address.
 
 - **Every place we sell from is a Location**, including one where no
-  workloads run yet.
-- **Each Location we sell from has a facility address.** fleet's internal
+  workloads run. See [A Place We Only Sell From](#a-place-we-only-sell-from).
+- **Each Location we tax at has a facility address.** fleet's internal
   `Facility` records already point at a Location, so the address can live
   there. See [Open Questions](#open-questions).
-- **Locations are platform-wide**, like the catalog. Staff choose from them.
+- **Staff choose from the Locations billing accepts**, not from every
+  Location.
+
+#### Which Locations Billing Accepts
+
+Not every Location is a place we sell from. A customer can declare Locations
+of their own, on capacity they bring. A Location can be dedicated to one
+customer. And service catalog copies the Locations a project can use into
+that project's control plane. A customer's own Location has no facility of
+ours behind it, so nothing can be taxed there.
+
+A catalog price or an Offer line can name a Location only when all of these
+hold:
+
+1. **It's declared on the platform control plane.** That's where Datum's own
+   Locations are declared, and where the catalog and Offers live. A
+   customer's own Location is declared in that customer's project control
+   plane, and the copies service catalog makes are there too. Billing never
+   reads a project's Locations, so a price or an Offer line can't name one.
+2. **Its class is one billing sells from.** Billing's configuration lists
+   the `LocationClass` names it accepts, as a service's configuration lists
+   the classes it supports. To start, that's `datum-managed` and the class
+   for a place we only sell from. A class added later for capacity dedicated
+   to one customer stays off the list.
+3. **The price is sold there**, when the price lists its Locations.
+4. **It has a facility address**, when the price is taxed at the location.
+
+Billing checks these when a price or an Offer is saved. It needs the
+Location to exist, not to be `Ready`: `Ready` says the controller behind the
+Location's class has it serving, which says nothing about whether we sell
+there.
+
+Rack space a customer buys from us is sold at our Location. If that rack
+later becomes a Location the customer runs workloads on, that one is the
+customer's, and the Offer line still names ours.
+
+#### A Place We Only Sell From
+
+Service catalog offers a Location to a project when the Location's class is
+one that a service the project uses supports, and that service says it's
+available there. Compute and bare metal support `datum-managed`, the class
+all of Datum's Locations have today. So a colocation site where no workloads
+run can't be a `datum-managed` Location: one availability record would make
+compute offer it as a place to run a workload.
+
+A place we only sell from gets a class of its own, called `datum-colocation`
+here. No service lists it in the classes it supports, so service catalog
+never copies those Locations into a project and compute never offers them.
+Billing lists it in the classes it sells from.
+
+Customers still see the location on their Offer and invoices. Those come
+from billing, not from the Locations in their project.
 
 ### Catalog Prices by Location
 
@@ -190,7 +243,8 @@ A fixed-fee catalog price (one-time or recurring) can say which locations
 it's sold at, and its amount at each:
 
 - **One amount everywhere.** The price has an amount and lists the
-  locations it's sold at, or none for everywhere.
+  locations it's sold at, or none for every Location [billing
+  accepts](#which-locations-billing-accepts).
 - **Amounts by location.** The price has a default amount and an amount for
   each location that differs.
 - **Priced on the order form.** A $0 amount, as today, means staff must enter
@@ -382,6 +436,8 @@ versions, taxed at the customer's address, until it's changed.
 | A state taxes a product differently from what finance expects | The sandbox test gives the result for each tax code in each facility's state, and is run again for each new location. Finance confirms the results before tax at the location is switched on. |
 | A line is taxed at the customer's address because it has no performance location | stripe-provider refuses to write a line for a price taxed at the location without its Location's Product. |
 | Staff pick the wrong location | The editor shows the location on every line, and the preview and the customer's billing page repeat it. |
+| An Offer line names a customer's own Location, which has no facility address | Billing reads Locations only from the platform control plane, and only of the classes it sells from. |
+| Compute offers a colocation-only site as a place to run a workload | The site's Location has a class no service supports, so service catalog never offers it to a project. |
 | The catalog grows unreadable | One price per product, with location amounts inside it, instead of one price per product per location. |
 | Old Offers break | A location is optional on every line, and nothing existing gets one. |
 
@@ -392,8 +448,8 @@ docs once this is agreed.
 
 | Area | Change |
 |---|---|
-| billing | `ServicePricing` fees get the Locations they're sold at, amounts by Location, and a tax location (customer or facility). An Offer's fees are keyed by price and Location, with a Location and a note per line. `status.contract` and `status.prices` show Locations. Validation: a Location must exist and the price must be sold there. |
-| Locations and facilities | A facility address for each Location we sell from, kept on an internal record and never shown to customers. |
+| billing | `ServicePricing` fees get the Locations they're sold at, amounts by Location, and a tax location (customer or facility). An Offer's fees are keyed by price and Location, with a Location and a note per line. `status.contract` and `status.prices` show Locations. Configuration lists the Location classes billing sells from. Validation: the Location is declared on the platform control plane, its class is one billing sells from, the price is sold there, and it has a facility address when the price is taxed at the location. |
+| Locations and facilities | A `LocationClass` for places we only sell from, which no service supports. A Location for each such place. A facility address for each Location we tax at, kept on an internal record and never shown to customers. |
 | openmeter-provider | One rate card item per price and Location, with the Location in its metadata. |
 | stripe-provider | A Stripe performance location per Location, from its facility's address, and a Stripe Product per price and Location for prices taxed at the location. Invoice lines carry the Location in their name, description and metadata, and are written against their Location's Product. Previews do the same. |
 | staff-portal | Locations in the Offer editor and the price list, more than one row per price, a note per line. |
@@ -407,7 +463,8 @@ don't, step 1 only lets a price list the locations it's sold at, and amounts
 by location are left out until a price needs one.
 
 1. **Catalog prices by location.** Make sure every place we sell from is a
-   Location, and let fees name Locations and amounts. Put the Q4 products
+   Location, on the sell-only class where no workloads run, and let fees
+   name Locations and amounts. Put the Q4 products
    sold at a location on staging at the locations we sell from.
 2. **Offer lines by location.** Offers, the staff portal's Offer editor and
    OpenMeter rate card items. Invoice lines show the location in their name.
@@ -434,9 +491,21 @@ location.
 - **A Location with more than one facility.** If two buildings at one
   Location sit in different tax jurisdictions, one address can't tax both.
   Either they're separate Locations, or the Offer line records which
-  facility it's at, internally.
+  facility it's at, internally. The same question decides colocation in a
+  city that already has a `datum-managed` Location: sell at that Location,
+  or add a sell-only one for the colocation building.
+- **The sell-only class.** Its name, and which controller it names. A
+  Location is `Ready` only when the controller its class names reports on
+  it. Billing doesn't need `Ready`, but anything else that lists Locations
+  might.
+- **A sell-only site that later runs workloads.** Offer lines and invoices
+  refer to a Location by name. A Location's class reference isn't immutable
+  in the API today, so the Location could move to `datum-managed` and keep
+  its name. Confirm that's supported.
 - **What a location is called on an invoice.** A Location has a name and a
-  topology, and no display name. Invoices need "Dallas".
+  topology, and no display name. Invoices need "Dallas". Datum's Locations
+  carry a city in their topology, which would do unless two Locations share
+  a city.
 - **Which locations we sell from, and their facility addresses.**
 - **Do prices actually differ by location?** The catalog doesn't say. This
   is settled before [step 1](#rollout). If they never do, the catalog only
@@ -463,7 +532,8 @@ location.
   performance locations. A price taxed at the location now needs a Stripe
   Product per Location. Based on Milo's Locations API, with facilities kept
   internal, in place of a facility list in billing. Contract wording changed
-  to Offers.
+  to Offers. After review: said which Locations billing accepts, and gave a
+  place we only sell from a Location class of its own.
 
 ## Drawbacks
 
@@ -472,7 +542,7 @@ location.
 - Tax at the location multiplies Stripe Products: one per Location for each
   price taxed there. stripe-provider makes them and staff never see them.
 - Every place we sell from has to be a Milo Location, including one that
-  runs no workloads.
+  runs no workloads, which needs a Location class no service supports.
 
 ## Alternatives
 
@@ -504,8 +574,10 @@ location.
 - [Service Pricing, Offers, and Billing Entitlements](../pricing-and-offers/)
 - [Stripe: Tax in-person sales at a specific location][stripe-performance-location]
 - [Stripe: Tax location-based sales][stripe-location-sales]
+- [Milo Locations][milo-locations]
 
 [stripe-invoicing]: ../stripe-invoicing/
 [stripe-performance-location]: https://docs.stripe.com/tax/optional-tax-location/integration-guide
 [stripe-location-sales]: https://docs.stripe.com/tax/location-sales
 [stripe-provider-invoicing]: https://github.com/milo-os/stripe-provider/blob/main/docs/architecture/invoicing.md
+[milo-locations]: https://github.com/milo-os/locations
