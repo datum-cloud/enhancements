@@ -152,15 +152,57 @@ The VPC's status, datumctl and the portal show its `gvpc.dev` domain next to
 
 ## Design details
 
+Blue marks existing Datum services and green marks proposed additions.
+Dashed arrows show readiness checks. The new zones run on existing DNS
+infrastructure. The managed outbound path is a new connectivity requirement
+and can use existing network infrastructure.
+
 ```mermaid
 flowchart LR
-  W[Workload in VPC] -->|web-01.label.gvpc.dev| R[VPC resolver]
-  R -->|label matches this VPC| P[Private DNS context]
-  R -->|challenge TXT and authority discovery| PUB[Public gvpc.dev zone]
-  C[ACME client in VPC] -->|scoped credential| A[Private Datum challenge API]
-  A -->|challenge TXT| PUB
-  C -->|Datum managed outbound HTTPS| LE[Let's Encrypt]
-  LE -->|DNS-01 lookup| PUB
+  subgraph Tenant["Customer VPC"]
+    W["Workload"]
+    C["ACME client"]
+  end
+  subgraph Existing["Datum · existing services"]
+    N["Network services"]
+    R["VPC resolver"]
+    P["Private DNS context"]
+    D["Public authoritative DNS"]
+  end
+  subgraph Added["Datum · additions in this proposal"]
+    L["Permanent label assignment"]
+    Z["Private HTTPS zone and record mirroring"]
+    S["ACME public DNS view"]
+    I["Datum plugins on customer clients"]
+    A["Private challenge API"]
+    PUB["Public gvpc.dev zone"]
+    E["Managed outbound HTTPS path"]
+    H["Readiness probes and status"]
+  end
+  LE["Let's Encrypt · external CA"]
+
+  N -->|assign| L
+  L -->|provision| Z
+  W -->|service lookup| R
+  R -->|owning VPC| P
+  P -->|private addresses| Z
+  R -->|ACME self-check| S
+  S -->|TXT and authority lookup| D
+  C -->|self-check| R
+  C --> I
+  I -->|scoped credential| A
+  A -->|publish TXT| PUB
+  D -->|serve| PUB
+  C --> E
+  E -->|ACME requests| LE
+  LE -->|DNS-01 validation| D
+  H -.-> R
+  H -.-> A
+  H -.-> D
+  H -.-> E
+
+  style Existing fill:#eff6ff,stroke:#2563eb,color:#172554
+  style Added fill:#ecfdf5,stroke:#047857,color:#064e3b
 ```
 
 ### Ownership and resolution
