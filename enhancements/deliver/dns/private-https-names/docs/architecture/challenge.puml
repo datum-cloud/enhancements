@@ -4,7 +4,7 @@ LAYOUT_WITH_LEGEND()
 title Private challenge API | DNS-01 authorization
 AddElementTag("new", $bgColor="#9be6c6", $legendText="Proposed component")
 
-Container_Ext(client, "Customer ACME client", "Datum plugin", "Submits a resource reference or wildcard request and digest")
+Container_Ext(client, "Managed certificate agent", "Datum workload integration", "Submits a scoped digest. Optional customer plugins use the same API.")
 Container_Ext(network, "Network services", "Datum API", "Supplies live network identity and assigned domain")
 Container_Boundary(api, "Datum DNS / Private challenge API") {
   Component(auth, "Authorization", "Credential check", "Checks expiry, revocation, scope and quota", $tags="new")

@@ -25,10 +25,15 @@ Tracking issue: [Trusted HTTPS for private VPC services (#974)](https://github.c
 
 ## Summary
 
-Every Galactic VPC gets a second private domain under `gvpc.dev`, such as
-`m7q2v9k4x6p8r3s.gvpc.dev`. Names in it resolve only inside the VPC, like
-`datum.internal`, but they sit under a real public domain, so services can get
-Let's Encrypt certificates that browsers and clients trust without extra setup.
+Enable **Managed certificates** on a supported private service. Datum
+obtains a publicly trusted Let's Encrypt certificate, delivers it to the
+workload and renews it automatically. Customers configure their service
+to load the TLS files. They need no ACME software, account or DNS credentials.
+
+Every Galactic VPC receives a private domain under `gvpc.dev`. Addresses
+stay private. Issuance is opt-in because individual certificates disclose
+hostnames publicly. Customers who need custom automation can choose
+[their own client](#optional-bring-your-own-acme-client).
 
 ## Motivation
 
@@ -54,9 +59,10 @@ certificate checks. Both are work, and the second is unsafe.
 - A workload in a VPC reaches a supported resource at
   `<name>.<vpc-label>.gvpc.dev`, with the same answers as its `datum.internal`
   name.
-- A customer obtains a Let's Encrypt certificate for those names with a
-  standard ACME client, with no certificate authority to run and no root to
-  distribute.
+- Datum manages issuance, secure delivery, rotation and recovery by default
+  whenever a customer enables certificates. Customers can monitor renewal
+  and expiry through the same interfaces they use to enable the feature.
+
 - Names and certificates stay scoped to one VPC: no VPC can resolve, or obtain
   a certificate for, another VPC's names through Datum.
 
@@ -67,8 +73,8 @@ certificate checks. Both are work, and the second is unsafe.
 - Making private services reachable from the internet. Public DNS never
   answers addresses for `gvpc.dev` names.
 - Certificates for `datum.internal` names.
-- Installing or renewing certificates inside customer applications beyond what
-  a standard ACME client does.
+- Terminating application TLS for customers or changing arbitrary application
+  configurations. The service must load and reload its certificate and key.
 
 ## Proposal
 
@@ -82,7 +88,8 @@ under that domain.
 
 For example, take VPC ID `21` from [Galactic’s CNI examples](https://github.com/datum-cloud/galactic/blob/main/docs/cni/conflist-examples.md).
 Suppose Datum assigns it the domain `m7q2v9k4x6p8r3s.gvpc.dev`. Use the
-domain from VPC status in both the certificate request and the HTTPS URL.
+domain from VPC status in the HTTPS URL. Datum derives the certificate
+name from the service registration.
 
 ```console
 $ dig +short AAAA web-01.datum.internal.
@@ -100,12 +107,32 @@ $ dig @1.1.1.1 +short AAAA web-01.m7q2v9k4x6p8r3s.gvpc.dev.
 $
 ```
 
-#### Get a certificate with a standard ACME client
+#### Enable a managed certificate
 
-You request a certificate from Let's Encrypt with a client you already use,
-such as certbot, lego, Caddy or cert-manager, using the DNS-01 challenge.
-Datum publishes the challenge record in public DNS for names in your VPC's
-domain only.
+1. Select `web-01` in the portal, API or datumctl and enable **Managed
+   certificates**. Review the full public certificate name before confirming.
+2. Configure the service to read `fullchain.pem` and `privkey.pem` from
+   the read-only directory shown in resource status and reload on rotation.
+3. Wait for `CertificateReady=True`, then verify the service from the VPC.
+
+```console
+$ curl https://web-01.m7q2v9k4x6p8r3s.gvpc.dev/healthz
+ok
+```
+
+Datum operates the ACME client, handles validation and retries, rotates
+the files and alerts you if renewal needs attention. Each service gets
+its own certificate and key by default.
+
+#### Optional: bring your own ACME client
+
+Choose **Custom** for an existing Caddy configuration, cert-manager Secret,
+custom key storage or deployment hooks. You operate the client and account,
+choose the renewal schedule, install the certificate and handle failures.
+Datum supplies scoped DNS validation, a resolver for self-checks and reliable
+CA connectivity. No custom client setup applies to managed certificates.
+
+#### Wildcards in either mode
 
 A VPC administrator can request a wildcard,
 `*.m7q2v9k4x6p8r3s.gvpc.dev`. It keeps individual hostnames out of public
@@ -113,11 +140,8 @@ Certificate Transparency logs. Use individual certificates and separate keys
 when tenants within the VPC should have independent service identities.
 Anyone with a shared wildcard key can impersonate every covered service
 to a client that connects to them, even when all traffic stays inside the VPC.
-
-```console
-$ curl https://web-01.m7q2v9k4x6p8r3s.gvpc.dev/healthz
-ok
-```
+Both modes require an explicit administrator grant for a wildcard and
+a designated target. Datum never copies a wildcard key across the VPC.
 
 #### Find your VPC's domain
 
@@ -135,7 +159,7 @@ The VPC's status, datumctl and the portal show its `gvpc.dev` domain next to
   browsers' HTTPS-only preload list, so a `gvpc.dev` name serving plain HTTP
   does not open in a browser. `datum.internal` names are unaffected.
 - **Certificates are short-lived.** Let's Encrypt certificates last weeks, not
-  years, so renewal must be automated. Standard ACME clients already do this.
+  years, so renewal must be automated. Datum handles renewal in managed mode.
 - **A wildcard covers one level.** `*.m7q2v9k4x6p8r3s.gvpc.dev` covers
   `web-01.m7q2v9k4x6p8r3s.gvpc.dev` but not deeper names.
 
@@ -165,7 +189,8 @@ and can use existing network infrastructure.
 flowchart LR
   subgraph Tenant["Customer VPC"]
     W["Workload"]
-    C["ACME client"]
+    T["Private TLS service"]
+    B["Optional customer ACME client"]
   end
   subgraph Existing["Datum · existing services"]
     N["Network services"]
@@ -177,7 +202,7 @@ flowchart LR
     L["Permanent label assignment"]
     Z["Private HTTPS zone and record mirroring"]
     S["ACME public DNS view"]
-    I["Datum plugins on customer clients"]
+    C["Datum-managed agent on workload"]
     A["Private challenge API"]
     PUB["Public gvpc.dev zone"]
     E["Managed outbound HTTPS path"]
@@ -193,8 +218,12 @@ flowchart LR
   R -->|ACME self-check| S
   S -->|TXT and authority lookup| D
   C -->|self-check| R
-  C --> I
-  I -->|scoped credential| A
+  C -->|workload identity| A
+  C -->|rotate local TLS files| T
+  W -->|private HTTPS| T
+  B -->|optional plugin| A
+  B --> E
+  B -->|self-check| R
   A -->|publish TXT| PUB
   D -->|serve| PUB
   C --> E
@@ -240,7 +269,36 @@ Backfill must preserve existing associations even at the current zone limit.
 Account for the extra managed zone separately and surface existing namespace
 conflicts before enabling it.
 
-### Issuance and renewal
+### Managed issuance and delivery
+
+The proposed workload integration runs a Datum-managed agent on each
+supported target. Enabling managed certificates requires permission on
+the target and registration. Bind the requested mode and destination to
+their UIDs. Report unsupported targets before creating an order. Never
+silently switch to custom mode. DNS publication alone triggers no order.
+
+The agent authenticates with short-lived workload identity scoped to the
+approved grant. Datum provisions and rotates the ACME account credentials
+in protected local storage. The agent generates a separate local TLS key,
+submits a signing request for the approved name, completes DNS-01 and
+verifies the returned chain, name, validity and key match. Keep keys out
+of the API, logs and status. Restrict the mount to the selected service.
+
+Stage a versioned directory and atomically switch the active directory
+after verification. The application reads both files from the same version.
+Persist order state across restarts, serialize renewals per target and
+retry with jitter and CA backoff well before expiry. Preserve the last
+valid pair on failure. Alert the owner before the remaining lifetime
+falls below the recovery budget.
+
+Only one mode controls a given delivery target at a time. On handoff,
+stop the previous renewal loop and withdraw its grant before authorizing
+the replacement. Keep serving the last valid pair until the replacement
+is verified. On removal, cancel pending work, revoke delivery access and
+remove agent-owned keys. Recheck UIDs before activation to prevent late
+delivery to a recreated service.
+
+### Shared validation and connectivity
 
 DNS operates the public zone and a privately reachable challenge API.
 Apart from DNS infrastructure records, publish only Let's Encrypt CAA,
@@ -271,7 +329,7 @@ The private zone would otherwise hide public TXT records during client
 self-checks. Route challenge TXT lookups to the public view. Provide a
 private resolver endpoint exposing public authority discovery and TXT
 answers for ACME checks. Configure [cert-manager recursive-only checks](https://cert-manager.io/docs/configuration/acme/dns01/)
-against that endpoint. Ship and test a cert-manager webhook, certbot DNS
+against that endpoint in custom mode. Ship and test a cert-manager webhook, certbot DNS
 plugin, lego provider and Caddy DNS module. Document resolver configuration
 for each, including any direct authority access required. Bound retries
 using positive and negative TTLs and report propagation timeouts.
@@ -309,6 +367,20 @@ only after its exact value is visible through both views. A successful
 platform check cannot guarantee CA approval, customer credentials or
 certificate installation.
 
+For managed targets expose separate resource conditions and timestamps.
+
+| Condition | Evidence required for True |
+|---|---|
+| CertificateReady | The agent confirms a currently valid matching pair in the active directory on the live target for the requested name and generation. |
+| RenewalHealthy | The agent has a fresh heartbeat and a scheduled renewal within the safe window, with no unresolved renewal failure. |
+
+Show the active revision, expiry, next attempt and last error. A failed
+renewal can leave CertificateReady true while RenewalHealthy is false.
+Expiry makes CertificateReady false. Stale delivery evidence yields Unknown.
+Application reload and endpoint health require a separate HTTPS check.
+Custom mode exposes challenge status only for issuance. Datum cannot
+attest to customer-managed key installation.
+
 ## Production readiness review questionnaire
 
 ### Feature enablement and rollback
@@ -330,7 +402,12 @@ sites across VPCs. Account limits and within-VPC cookie sharing remain.
 Until adoption, restrict trials to controlled test tenants. If declined,
 hold multi-tenant rollout and revisit the domain choice.
 
-Before release, test initial issuance and unattended renewal with each client
+First prove a customer with no ACME tools or credentials can enable the
+feature, serve HTTPS and rotate to a new certificate without intervention.
+Verify the served certificate changes after reload. Exercise restart,
+failed rotation, expiry alerting, target replacement and mode handoff.
+
+Separately test initial issuance and unattended renewal with each client
 against staging, plus controlled production validation. Exercise concurrent
 orders, cached negative answers, credential rotation, backend loss, stale
 acks, same-name recreation and outbound path failover. Halt rollout on
@@ -361,7 +438,7 @@ tests to conserve production limits.
 
 Show the affected name, publication revision, last successful check and
 next retry. Distinguish missing private answers, public propagation delay,
-unreachable ACME endpoints and client-side issuance errors.
+unreachable ACME endpoints, delivery failures and application reload errors.
 
 ## Implementation history
 
@@ -381,6 +458,8 @@ public logs.
 
 ## Infrastructure needed
 
+- Build the managed workload integration, protected storage, workload
+  identity grants, rotation notifications and expiry alerts.
 - Register and maintain `gvpc.dev`. Evaluate defensive registrations separately.
 
 - Delegate `gvpc.dev` to Datum authoritative DNS and publish CAA records that

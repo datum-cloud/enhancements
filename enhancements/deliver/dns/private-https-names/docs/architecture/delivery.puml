@@ -1,0 +1,19 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_WITH_LEGEND()
+title Managed certificate agent | Workload-local delivery
+AddElementTag("new", $bgColor="#9be6c6", $fontColor="#103529", $legendText="Proposed component")
+Container_Ext(api, "Datum API", "Resource status", "Records desired mode, target UID and delivery status")
+Container_Boundary(agent, "Datum-managed agent on the target workload") {
+  Component(schedule, "Renewal scheduler", "Reconciliation", "Resumes pending orders and retries before expiry", $tags="new")
+  Component(order, "ACME client", "DNS-01", "Generates local keys and obtains the signed chain", $tags="new")
+  Component(install, "Certificate installer", "Local filesystem", "Checks chain, hostname and key before atomic activation", $tags="new")
+}
+Container_Ext(service, "Private service", "TLS application", "Reloads the mounted files on rotation")
+Rel_D(api, schedule, "Supplies authorized target")
+Rel_D(schedule, order, "Requests issuance or renewal")
+Rel_R(order, install, "Stages matching pair")
+Rel_U(install, api, "Reports revision and expiry")
+Rel_R(install, service, "Exposes read-only files")
+SHOW_LEGEND()
+@enduml

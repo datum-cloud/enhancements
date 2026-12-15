@@ -3,10 +3,10 @@
 [Return to the proposal](../../README.md#design-details)
 
 The context view shows who connects to whom. The closer views follow
-Datum DNS ownership. Blue identifies existing DNS services, green marks
-proposed DNS additions and gray identifies dependencies outside the DNS
+ownership within each boundary. Blue identifies existing services, green marks
+proposed components and gray identifies dependencies outside the owning
 team. Network services owns two additions shown in gray, permanent label
-assignment and managed outbound connectivity. The new plugin runs inside
+assignment and managed outbound connectivity. Datum operates the new agent on the workload. The optional plugin runs inside
 the customer's ACME client. The diagrams describe responsibilities without
 requiring a separate deployment for every box.
 
@@ -31,16 +31,30 @@ and withdrawals. Peer associations cannot expose the mirror.
 
 ## Level 2 · Issuance and renewal
 
-After the client sees the exact TXT value through the public view, it
+By default Datum runs the managed certificate agent on the workload.
+After the agent sees the exact TXT value through the public view, it
 asks the CA to validate over the same outbound connection path. It then
 fetches the certificate and removes its challenge value. Service address
 queries continue to use the private view throughout renewal.
 
-![ACME client uses private challenge and resolver endpoints while the CA queries public DNS](issuance.png)
+![Managed agent uses private challenge and resolver endpoints while the CA queries public DNS](issuance.png)
 
 [Issuance source](issuance.puml)
 
+## Level 3 · Managed certificate delivery
+
+Datum runs the agent on supported targets. The application reads a local
+key and chain. Renewal failures preserve the last valid pair. An operator
+who chooses a custom client takes over this entire lifecycle.
+
+![Local order, rotation and delivery status within the managed agent](delivery.png)
+
+[Delivery source](delivery.puml)
+
 ## Level 3 · Private challenge API
+
+The managed agent uses workload identity. Customers who choose their own
+ACME client use a scoped plugin credential instead. Both follow the same checks.
 
 A resource grant for web-01 permits a digest at
 `_acme-challenge.web-01.<label>.gvpc.dev`. The VPC wildcard requires a
@@ -57,7 +71,8 @@ A successful write alone leaves publication unproven. Check the exact
 digest at every advertised authority and through the client resolver,
 then verify cleanup. Stale evidence yields Unknown. A known failure
 yields False. A ready VPC still needs current publication evidence for
-the requested resource. See the [condition contract](../../README.md#readiness-is-a-release-requirement).
+the requested resource. The managed agent separately reports the installed
+certificate revision and expiry. See the [condition contract](../../README.md#readiness-is-a-release-requirement).
 
 ![Four independent conditions feed the VPC certificate challenge status](readiness.png)
 
