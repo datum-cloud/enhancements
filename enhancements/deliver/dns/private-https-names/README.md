@@ -1,12 +1,12 @@
 ---
 status: provisional
 stage: alpha
-latest-milestone: "TBD"
+latest-milestone: 'January 2027 - "Bessie"'
 ---
 
 # Publicly trusted HTTPS for private VPC names
 
-Tracking issue: to be opened.
+Tracking issue: [Trusted HTTPS for private VPC services (#974)](https://github.com/datum-cloud/enhancements/issues/974)
 
 - [Summary](#summary)
 - [Motivation](#motivation)
