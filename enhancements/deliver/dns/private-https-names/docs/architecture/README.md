@@ -6,7 +6,7 @@ The context view shows who connects to whom. The closer views follow
 ownership within each boundary. Blue identifies existing services, green marks
 proposed components and gray identifies dependencies outside the owning
 team. Network services owns two additions shown in gray, permanent label
-assignment and managed outbound connectivity. Datum operates managed ACME. The optional plugin runs inside
+assignment and restricted platform egress. Datum operates managed ACME. The optional plugin runs inside
 the customer's ACME client. The diagrams describe responsibilities without
 requiring a separate deployment for every box.
 
@@ -31,7 +31,9 @@ and withdrawals. Peer associations cannot expose the mirror.
 
 ## Level 2 · Issuance and renewal
 
-Datum operates ACME by default.
+Datum operates ACME with a separate account per network, target and grant.
+Only the managed client can use the restricted CA path. No customer VPC
+route is added. Optional customer clients use customer-approved egress.
 After the managed client sees the exact TXT value through the public view, it
 asks the CA to validate over the same outbound connection path. It then
 fetches the certificate and removes its challenge value. Service address

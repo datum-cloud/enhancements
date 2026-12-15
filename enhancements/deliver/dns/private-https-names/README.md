@@ -125,8 +125,8 @@ renewed certificate automatically and reports any problem with rotation.
 Choose **Custom** for an existing Caddy configuration, cert-manager Secret,
 custom key storage or deployment hooks. You operate the client and account,
 choose the renewal schedule, install the certificate and handle failures.
-Datum supplies scoped DNS validation, a resolver for self-checks and reliable
-CA connectivity. No custom client setup applies to managed certificates.
+Datum supplies scoped DNS validation and a resolver for self-checks. Use a dedicated
+account per target and provide your own approved route to the CA. No custom client setup applies to managed certificates.
 
 #### Wildcards in either mode
 
@@ -201,7 +201,7 @@ flowchart LR
     C["Managed ACME"]
     A["Private challenge API"]
     PUB["Public gvpc.dev zone"]
-    E["Managed outbound HTTPS path"]
+    E["Restricted platform ACME egress"]
     H["Readiness probes and status"]
   end
   LE["Let's Encrypt · external CA"]
@@ -218,7 +218,7 @@ flowchart LR
   C -->|issue and renew| T
   W -->|private HTTPS| T
   B -->|optional plugin| A
-  B --> E
+  B -->|customer-approved egress only| LE
   B -->|self-check| R
   A -->|publish TXT| PUB
   D -->|serve| PUB
@@ -291,6 +291,26 @@ the recovery window closes. On removal cancel pending work, revoke grants
 and retire managed keys. An explicit switch to custom mode transfers
 renewal responsibility only after verifying the replacement.
 
+### Account isolation and retirement
+
+A CA can reuse an existing authorization without another TXT lookup.
+Datum creates a distinct ACME account and signing key for each network
+UID, target UID and grant. Never share accounts across VPCs, workloads,
+host and wildcard grants, or test and production. Persist this binding
+across retries and restarts. Keep account keys in the managed signer.
+Only the managed issuer may request signatures for the live binding.
+Customer workloads receive neither the key nor a generic signing API.
+
+On removal, grant withdrawal, handoff or suspected compromise, block new
+orders and signing for that binding immediately. Cancel retries and clear
+pending proofs. Use an isolated retirement process to revoke affected
+certificates and [deactivate the account](https://www.rfc-editor.org/rfc/rfc8555.html#section-7.3.6).
+Deactivation alone leaves issued certificates valid. Track both outcomes,
+retry failures and alert on incomplete retirement. Destroy the retired
+key after cleanup. After compromise require fresh credentials, a new
+account and revalidation before resuming. Custom clients own the same
+retirement duties for their accounts.
+
 ### Shared validation and connectivity
 
 DNS operates the public zone and a privately reachable challenge API.
@@ -311,12 +331,26 @@ VPC wildcard authority also covers the apex. Audit writes, limit outstanding
 values per principal and VPC, add and delete individual values idempotently,
 and expire abandoned values without disturbing concurrent orders.
 
-Datum provides redundant outbound HTTPS connectivity from each supported
-VPC to the Let's Encrypt directory and ACME endpoints, including renewals
-from networks without customer internet gateways. Preserve end-to-end TLS.
-Provide DNS resolution for those endpoints and a private recursive resolver
-path to the public challenge view. Never require inbound connections.
-Exercise failover and renewals with customer internet egress disabled.
+### Restricted access to Let's Encrypt
+
+Network services provides redundant platform egress for the managed
+issuer and its fixed readiness probes. No VPC route, forwarding proxy
+or general internet access is added. A VPC owner can disable managed
+ACME for the network. Show the renewal impact before confirmation, stop
+orders, probes and renewals, and report Disabled. Isolated retirement
+remains available for revocation and deactivation.
+
+The trusted client constructs requests for the [production directory](https://letsencrypt.org/docs/acme-protocol-updates/)
+at `https://acme-v02.api.letsencrypt.org/directory`. Allow only that exact
+host on HTTPS port 443 for every request, including directory-provided
+URLs and order links. Reject redirects, alternate authorities and caller
+supplied destinations. Derive TLS SNI, certificate hostname verification
+and HTTP authority from the same approved name. The client terminates
+its own TLS connection directly with the CA. Shared CDN addresses never
+authorize a destination. Restrict staging to separate test identities
+and `acme-staging-v02.api.letsencrypt.org`.
+
+### DNS self-checks
 
 The private zone would otherwise hide public TXT records during client
 self-checks. Route challenge TXT lookups to the public view. Provide a
@@ -340,9 +374,10 @@ on these conditions without sleeps or trial certificate orders.
 | DomainAssigned | The durable assignment matches the live network UID. |
 | PrivateDNSReady | The resolver context and required regional access bindings are Ready, the HTTPS zone is Published and a VPC canary returns the expected address. |
 | ChallengePublicationReady | A synthetic challenge passes write, exact TXT readback from every advertised authority and the private client path, and cleanup. |
-| ACMEReachable | The VPC path resolves and fetches the production directory over verified HTTPS and reaches the advertised nonce endpoint. |
+| ACMEReachable | The authorized managed issuer path resolves and fetches the production directory over verified HTTPS and reaches the advertised nonce endpoint. |
 | CertificateChallengesReady | All four conditions above are current and true. |
 
+For custom clients report DNS readiness independently of managed egress.
 For each resource also require current registration and contribution
 `Published=True` for the HTTPS mirror, with `status.publishedRevision`
 matching the intended revision. Track mirror evidence separately so a
@@ -401,6 +436,12 @@ feature, serve HTTPS and rotate to a new certificate without intervention.
 Verify the served certificate changes without customer action. Exercise restart,
 failed rotation, expiry alerting, target replacement and mode handoff.
 
+Verify a second target cannot reuse a validated account, including after
+same-name recreation. Test retirement on compromise. Deny workload access
+to platform egress, alternate hosts on the same CDN, off-host URLs and
+redirects. Exercise owner disablement and managed renewal during failover
+with no customer gateway.
+
 Separately test initial issuance and unattended renewal with each client
 against staging, plus controlled production validation. Exercise concurrent
 orders, cached negative answers, credential rotation, backend loss, stale
@@ -423,6 +464,12 @@ both views, challenge publication and readiness evidence. Protect registrar
 access and renewals separately from challenge credentials.
 
 ### Scalability
+
+Plan for [new account limits per source IP and IPv6 range](https://letsencrypt.org/docs/rate-limits/)
+separately from registered-domain limits. Budget shared egress capacity
+for peak onboarding, recovery and failover. Queue registrations fairly
+by VPC, honor CA retry times and monitor queue age and throttling. Prove
+capacity before expanding rollout. Never pool accounts to relieve pressure.
 
 Budget one additional managed zone per VPC. Share public and egress probes
 only across equivalent serving paths. Use staging for recurring issuance

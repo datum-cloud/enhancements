@@ -4,9 +4,9 @@ LAYOUT_WITH_LEGEND()
 title Datum DNS | Issuance and unattended renewal
 AddElementTag("new", $bgColor="#9be6c6", $fontColor="#103529", $legendText="Proposed addition")
 
-Container_Ext(client, "Managed ACME", "Datum", "Handles issuance and renewal")
+Container_Ext(client, "Managed ACME", "Datum", "Isolates accounts by network, target and grant")
 Container_Ext(service, "Private service", "Service endpoint", "Activates and verifies HTTPS")
-Container_Ext(path, "Managed outbound path", "Network services", "New connectivity for VPCs without internet gateways")
+Container_Ext(path, "Managed outbound path", "Network services", "Only managed ACME can reach the approved CA host")
 System_Ext(ca, "Let's Encrypt", "Validates public DNS and signs certificates")
 System_Boundary(dns, "Datum DNS") {
   Container(api, "Private challenge API", "HTTPS", "Authorizes each digest and removes it after use", $tags="new")
