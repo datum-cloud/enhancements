@@ -1,0 +1,23 @@
+@startuml
+!include <C4/C4_Container>
+LAYOUT_WITH_LEGEND()
+title Datum DNS | Issuance and unattended renewal
+AddElementTag("new", $bgColor="#9be6c6", $fontColor="#103529", $legendText="Proposed addition")
+
+Container_Ext(client, "Customer ACME client", "ACME with Datum plugin", "Holds the private key inside the VPC")
+Container_Ext(path, "Managed outbound path", "Network services", "New connectivity for VPCs without internet gateways")
+System_Ext(ca, "Let's Encrypt", "Validates public DNS and signs certificates")
+System_Boundary(dns, "Datum DNS") {
+  Container(api, "Private challenge API", "HTTPS", "Authorizes each digest and removes it after use", $tags="new")
+  Container(view, "ACME resolver view", "Private DNS endpoint", "Uses public authority discovery and TXT answers", $tags="new")
+  Container(pub, "Authoritative DNS", "Public DNS", "Serves the new gvpc.dev zone without workload addresses")
+}
+Rel_R(client, path, "1. Start order", "HTTPS")
+Rel_R(path, ca, "Carry end-to-end TLS")
+Rel_D(client, api, "2. Present digest")
+Rel_D(client, view, "3. Check propagation")
+Rel_D(api, pub, "Publish exact TXT value")
+Rel_D(view, pub, "Read public proof")
+Rel_D(ca, pub, "4. Validate domain", "DNS-01")
+SHOW_LEGEND()
+@enduml

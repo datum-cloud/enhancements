@@ -1,0 +1,26 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_WITH_LEGEND()
+title Private challenge API | DNS-01 authorization
+AddElementTag("new", $bgColor="#9be6c6", $legendText="Proposed component")
+
+Container_Ext(client, "Customer ACME client", "Datum plugin", "Submits a resource reference or wildcard request and digest")
+Container_Ext(network, "Network services", "Datum API", "Supplies live network identity and assigned domain")
+Container_Boundary(api, "Datum DNS / Private challenge API") {
+  Component(auth, "Authorization", "Credential check", "Checks expiry, revocation, scope and quota", $tags="new")
+  Component(owner, "Owner construction", "DNS name policy", "Derives the exact challenge name from trusted state", $tags="new")
+  Component(writer, "TXT publisher", "DNS record updates", "Adds or removes one value and audits the operation", $tags="new")
+  Component(clean, "Expiry worker", "Reconciliation", "Removes abandoned values after expiry", $tags="new")
+}
+Container(reg, "DNSRegistration", "Kubernetes resource", "Binds the resource name to its current UID")
+Container(pub, "Authoritative DNS", "Public DNS", "Serves challenge TXT values without private addresses")
+
+Rel_D(client, auth, "Requests change", "Private HTTPS")
+Rel_R(auth, network, "Checks network UID")
+Rel_D(auth, owner, "Passes authorized scope")
+Rel_R(owner, reg, "Checks resource UID for host orders")
+Rel_D(owner, writer, "Supplies TXT owner")
+Rel_R(clean, writer, "Expires one value")
+Rel_R(writer, pub, "Updates challenge RRset")
+SHOW_LEGEND()
+@enduml

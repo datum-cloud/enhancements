@@ -152,6 +152,10 @@ The VPC's status, datumctl and the portal show its `gvpc.dev` domain next to
 
 ## Design details
 
+See the [C4 architecture diagrams](docs/architecture/README.md) for system
+boundaries, address publication, issuance, challenge authorization and
+readiness checks.
+
 Blue marks existing Datum services and green marks proposed additions.
 Dashed arrows show readiness checks. The new zones run on existing DNS
 infrastructure. The managed outbound path is a new connectivity requirement
