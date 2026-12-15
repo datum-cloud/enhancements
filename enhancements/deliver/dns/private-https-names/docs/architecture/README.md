@@ -6,7 +6,7 @@ The context view shows who connects to whom. The closer views follow
 ownership within each boundary. Blue identifies existing services, green marks
 proposed components and gray identifies dependencies outside the owning
 team. Network services owns two additions shown in gray, permanent label
-assignment and managed outbound connectivity. Datum operates the new agent on the workload. The optional plugin runs inside
+assignment and managed outbound connectivity. Datum operates managed ACME. The optional plugin runs inside
 the customer's ACME client. The diagrams describe responsibilities without
 requiring a separate deployment for every box.
 
@@ -15,7 +15,7 @@ requiring a separate deployment for every box.
 The tenant connects directly to the service over its private address.
 Let's Encrypt checks public DNS. It never needs a route into the VPC.
 
-![Tenant, operator, DNS, network services and certificate authority relationships](context.png)
+![Tenant, customer, DNS, network services and certificate authority relationships](context.png)
 
 [Context source](context.puml)
 
@@ -31,29 +31,29 @@ and withdrawals. Peer associations cannot expose the mirror.
 
 ## Level 2 · Issuance and renewal
 
-By default Datum runs the managed certificate agent on the workload.
-After the agent sees the exact TXT value through the public view, it
+Datum operates ACME by default.
+After the managed client sees the exact TXT value through the public view, it
 asks the CA to validate over the same outbound connection path. It then
 fetches the certificate and removes its challenge value. Service address
 queries continue to use the private view throughout renewal.
 
-![Managed agent uses private challenge and resolver endpoints while the CA queries public DNS](issuance.png)
+![Managed ACME uses private challenge and resolver endpoints while the CA queries public DNS](issuance.png)
 
 [Issuance source](issuance.puml)
 
-## Level 3 · Managed certificate delivery
+## Level 3 · Managed HTTPS activation
 
-Datum runs the agent on supported targets. The application reads a local
-key and chain. Renewal failures preserve the last valid pair. An operator
-who chooses a custom client takes over this entire lifecycle.
+The service activates and rotates TLS automatically. Customers use the HTTPS
+URL once the service verifies the active certificate from inside the VPC.
+Each service chooses how to implement TLS.
 
-![Local order, rotation and delivery status within the managed agent](delivery.png)
+![Automatic issuance, endpoint verification and renewal status](delivery.png)
 
 [Delivery source](delivery.puml)
 
 ## Level 3 · Private challenge API
 
-The managed agent uses workload identity. Customers who choose their own
+Managed ACME uses a scoped service identity. Customers who choose their own
 ACME client use a scoped plugin credential instead. Both follow the same checks.
 
 A resource grant for web-01 permits a digest at
@@ -71,7 +71,7 @@ A successful write alone leaves publication unproven. Check the exact
 digest at every advertised authority and through the client resolver,
 then verify cleanup. Stale evidence yields Unknown. A known failure
 yields False. A ready VPC still needs current publication evidence for
-the requested resource. The managed agent separately reports the installed
+the requested resource. The service separately reports the verified active
 certificate revision and expiry. See the [condition contract](../../README.md#readiness-is-a-release-requirement).
 
 ![Four independent conditions feed the VPC certificate challenge status](readiness.png)

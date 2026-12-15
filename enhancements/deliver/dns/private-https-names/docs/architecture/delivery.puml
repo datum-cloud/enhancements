@@ -1,19 +1,19 @@
 @startuml
 !include <C4/C4_Component>
 LAYOUT_WITH_LEGEND()
-title Managed certificate agent | Workload-local delivery
+title Managed HTTPS | Service activation
 AddElementTag("new", $bgColor="#9be6c6", $fontColor="#103529", $legendText="Proposed component")
-Container_Ext(api, "Datum API", "Resource status", "Records desired mode, target UID and delivery status")
-Container_Boundary(agent, "Datum-managed agent on the target workload") {
+Container_Ext(api, "Datum API", "Resource status", "Records desired mode, target UID and endpoint status")
+Container_Boundary(agent, "Managed HTTPS") {
   Component(schedule, "Renewal scheduler", "Reconciliation", "Resumes pending orders and retries before expiry", $tags="new")
-  Component(order, "ACME client", "DNS-01", "Generates local keys and obtains the signed chain", $tags="new")
-  Component(install, "Certificate installer", "Local filesystem", "Checks chain, hostname and key before atomic activation", $tags="new")
+  Component(order, "ACME client", "DNS-01", "Obtains the signed chain", $tags="new")
+  Component(install, "Activation controller", "Service integration", "Verifies the active certificate over private HTTPS", $tags="new")
 }
-Container_Ext(service, "Private service", "TLS application", "Reloads the mounted files on rotation")
+Container_Ext(service, "Private service", "Service endpoint", "Handles TLS and rotation for customers")
 Rel_D(api, schedule, "Supplies authorized target")
 Rel_D(schedule, order, "Requests issuance or renewal")
-Rel_R(order, install, "Stages matching pair")
+Rel_R(order, install, "Provides verified certificate")
 Rel_U(install, api, "Reports revision and expiry")
-Rel_R(install, service, "Exposes read-only files")
+Rel_R(install, service, "Checks activation")
 SHOW_LEGEND()
 @enduml

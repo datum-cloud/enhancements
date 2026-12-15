@@ -25,10 +25,10 @@ Tracking issue: [Trusted HTTPS for private VPC services (#974)](https://github.c
 
 ## Summary
 
-Enable **Managed certificates** on a supported private service. Datum
-obtains a publicly trusted Let's Encrypt certificate, delivers it to the
-workload and renews it automatically. Customers configure their service
-to load the TLS files. They need no ACME software, account or DNS credentials.
+Enable **Private HTTPS** on a supported service and use the URL it
+returns. Datum obtains and renews a publicly trusted Let's Encrypt
+certificate. The service handles TLS automatically. Customers never need
+to configure TLS, handle keys or run certificate software in managed mode.
 
 Every Galactic VPC receives a private domain under `gvpc.dev`. Addresses
 stay private. Issuance is opt-in because individual certificates disclose
@@ -73,8 +73,7 @@ certificate checks. Both are work, and the second is unsafe.
 - Making private services reachable from the internet. Public DNS never
   answers addresses for `gvpc.dev` names.
 - Certificates for `datum.internal` names.
-- Terminating application TLS for customers or changing arbitrary application
-  configurations. The service must load and reload its certificate and key.
+- Prescribing how each service implements TLS internally.
 
 ## Proposal
 
@@ -107,22 +106,19 @@ $ dig @1.1.1.1 +short AAAA web-01.m7q2v9k4x6p8r3s.gvpc.dev.
 $
 ```
 
-#### Enable a managed certificate
+#### Enable private HTTPS
 
-1. Select `web-01` in the portal, API or datumctl and enable **Managed
-   certificates**. Review the full public certificate name before confirming.
-2. Configure the service to read `fullchain.pem` and `privkey.pem` from
-   the read-only directory shown in resource status and reload on rotation.
-3. Wait for `CertificateReady=True`, then verify the service from the VPC.
+Select `web-01` in the portal, API or datumctl. Review the hostname that
+will appear in public certificate logs and enable **Private HTTPS**.
+When the service reports `HTTPSReady=True`, use its URL inside the VPC.
 
 ```console
 $ curl https://web-01.m7q2v9k4x6p8r3s.gvpc.dev/healthz
 ok
 ```
 
-Datum operates the ACME client, handles validation and retries, rotates
-the files and alerts you if renewal needs attention. Each service gets
-its own certificate and key by default.
+Datum handles validation, renewal and retries. The service activates each
+renewed certificate automatically and reports any problem with rotation.
 
 #### Optional: bring your own ACME client
 
@@ -202,7 +198,7 @@ flowchart LR
     L["Permanent label assignment"]
     Z["Private HTTPS zone and record mirroring"]
     S["ACME public DNS view"]
-    C["Datum-managed agent on workload"]
+    C["Managed ACME"]
     A["Private challenge API"]
     PUB["Public gvpc.dev zone"]
     E["Managed outbound HTTPS path"]
@@ -218,8 +214,8 @@ flowchart LR
   R -->|ACME self-check| S
   S -->|TXT and authority lookup| D
   C -->|self-check| R
-  C -->|workload identity| A
-  C -->|rotate local TLS files| T
+  C -->|service identity| A
+  C -->|issue and renew| T
   W -->|private HTTPS| T
   B -->|optional plugin| A
   B --> E
@@ -269,34 +265,31 @@ Backfill must preserve existing associations even at the current zone limit.
 Account for the extra managed zone separately and surface existing namespace
 conflicts before enabling it.
 
-### Managed issuance and delivery
+### Managed issuance and service activation
 
-The proposed workload integration runs a Datum-managed agent on each
-supported target. Enabling managed certificates requires permission on
-the target and registration. Bind the requested mode and destination to
-their UIDs. Report unsupported targets before creating an order. Never
-silently switch to custom mode. DNS publication alone triggers no order.
+A supported service owns TLS for its private endpoint. Its contract with
+the customer is a working HTTPS URL throughout issuance and rotation
+once readiness is confirmed. Each service chooses how to implement TLS.
+The platform exposes no certificate installation steps to the customer.
 
-The agent authenticates with short-lived workload identity scoped to the
-approved grant. Datum provisions and rotates the ACME account credentials
-in protected local storage. The agent generates a separate local TLS key,
-submits a signing request for the approved name, completes DNS-01 and
-verifies the returned chain, name, validity and key match. Keep keys out
-of the API, logs and status. Restrict the mount to the selected service.
+Authorize enablement against the target service and registration UIDs.
+Use a short-lived service identity scoped to the approved name. DNS
+publication alone never starts an order. Report unsupported targets
+before ordering and never switch to custom mode automatically.
 
-Stage a versioned directory and atomically switch the active directory
-after verification. The application reads both files from the same version.
-Persist order state across restarts, serialize renewals per target and
-retry with jitter and CA backoff well before expiry. Preserve the last
-valid pair on failure. Alert the owner before the remaining lifetime
-falls below the recovery budget.
+Datum operates the ACME account and schedules renewal. Protect account
+and service keys separately and keep private material out of customer
+status and logs. Use a distinct key per service by default. Verify the
+chain, hostname and validity before activation. Recheck the target UID
+before every change. The service confirms the expected certificate is
+active through a private TLS handshake on each serving path.
 
-Only one mode controls a given delivery target at a time. On handoff,
-stop the previous renewal loop and withdraw its grant before authorizing
-the replacement. Keep serving the last valid pair until the replacement
-is verified. On removal, cancel pending work, revoke delivery access and
-remove agent-owned keys. Recheck UIDs before activation to prevent late
-delivery to a recreated service.
+Persist pending orders across restarts, serialize renewals per target
+and retry with jitter and CA backoff before expiry. Preserve the last
+valid certificate if activation fails. Alert the service team before
+the recovery window closes. On removal cancel pending work, revoke grants
+and retire managed keys. An explicit switch to custom mode transfers
+renewal responsibility only after verifying the replacement.
 
 ### Shared validation and connectivity
 
@@ -371,13 +364,14 @@ For managed targets expose separate resource conditions and timestamps.
 
 | Condition | Evidence required for True |
 |---|---|
-| CertificateReady | The agent confirms a currently valid matching pair in the active directory on the live target for the requested name and generation. |
-| RenewalHealthy | The agent has a fresh heartbeat and a scheduled renewal within the safe window, with no unresolved renewal failure. |
+| HTTPSReady | Current private publication and a fresh in-VPC TLS handshake on every serving path confirm the requested hostname, trusted chain and expected active certificate for this service generation. |
+| RenewalHealthy | Renewal is scheduled within the safe window and no renewal failure remains unresolved. |
 
-Show the active revision, expiry, next attempt and last error. A failed
-renewal can leave CertificateReady true while RenewalHealthy is false.
-Expiry makes CertificateReady false. Stale delivery evidence yields Unknown.
-Application reload and endpoint health require a separate HTTPS check.
+Show the URL, active revision, expiry, next attempt and last error. A failed
+renewal can leave HTTPSReady true while RenewalHealthy is false. Expiry
+or a failed handshake makes HTTPSReady false. Stale evidence yields Unknown.
+TLS readiness does not guarantee application health.
+
 Custom mode exposes challenge status only for issuance. Datum cannot
 attest to customer-managed key installation.
 
@@ -404,7 +398,7 @@ hold multi-tenant rollout and revisit the domain choice.
 
 First prove a customer with no ACME tools or credentials can enable the
 feature, serve HTTPS and rotate to a new certificate without intervention.
-Verify the served certificate changes after reload. Exercise restart,
+Verify the served certificate changes without customer action. Exercise restart,
 failed rotation, expiry alerting, target replacement and mode handoff.
 
 Separately test initial issuance and unattended renewal with each client
@@ -438,7 +432,7 @@ tests to conserve production limits.
 
 Show the affected name, publication revision, last successful check and
 next retry. Distinguish missing private answers, public propagation delay,
-unreachable ACME endpoints, delivery failures and application reload errors.
+unreachable ACME endpoints, activation failures and TLS verification errors.
 
 ## Implementation history
 
@@ -458,8 +452,8 @@ public logs.
 
 ## Infrastructure needed
 
-- Build the managed workload integration, protected storage, workload
-  identity grants, rotation notifications and expiry alerts.
+- Provide managed ACME, service integration, endpoint checks and expiry alerts.
+
 - Register and maintain `gvpc.dev`. Evaluate defensive registrations separately.
 
 - Delegate `gvpc.dev` to Datum authoritative DNS and publish CAA records that
