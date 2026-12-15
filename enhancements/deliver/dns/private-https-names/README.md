@@ -32,12 +32,18 @@ Let's Encrypt certificates that browsers and clients trust without extra setup.
 
 ## Motivation
 
-[Private DNS](../internal-dns/README.md) gives instances and services names
+[Private DNS](https://github.com/datum-cloud/enhancements/pull/922) gives instances and services names
 such as `web-01.datum.internal`. No public certificate authority can issue a
 certificate for those names: `.internal` is reserved for private use and never
 exists in public DNS, and certificate authorities may not issue for internal
 names. The same name also means a different host in every VPC, so a
 certificate for it would be valid in every customer's network.
+
+The short name and `web-01.datum.internal` provide address discovery.
+For HTTPS, tenants connect using the full `web-01.<vpc-label>.gvpc.dev`
+name so the client verifies the certificate against that name. The address
+and traffic stay inside the VPC. Browsers and operating systems can use
+their existing trusted roots. No public ingress is required.
 
 Today a customer who wants HTTPS between private services must run their own
 certificate authority and install its root on every client, or skip
@@ -52,7 +58,7 @@ certificate checks. Both are work, and the second is unsafe.
   standard ACME client, with no certificate authority to run and no root to
   distribute.
 - Names and certificates stay scoped to one VPC: no VPC can resolve, or obtain
-  a certificate for, another VPC's names.
+  a certificate for, another VPC's names through Datum.
 
 ### Non-goals
 
@@ -97,9 +103,12 @@ such as certbot, lego, Caddy or cert-manager, using the DNS-01 challenge.
 Datum publishes the challenge record in public DNS for names in your VPC's
 domain only.
 
-The recommended request is one wildcard per VPC,
+A VPC administrator can request a wildcard,
 `*.abcdef123456789.gvpc.dev`. It keeps individual hostnames out of public
-Certificate Transparency logs and uses one certificate for every service.
+Certificate Transparency logs. Use individual certificates and separate keys
+when tenants within the VPC should have independent service identities.
+Anyone with a shared wildcard key can impersonate every covered service
+to a client that connects to them, even when all traffic stays inside the VPC.
 
 ```console
 $ curl https://web-01.abcdef123456789.gvpc.dev/healthz
@@ -116,7 +125,8 @@ The VPC's status, datumctl and the portal show its `gvpc.dev` domain next to
 - **The label is public once a certificate is issued.** Certificate
   Transparency logs every certificate, so the VPC label is visible to anyone.
   It is random and says nothing about the project, organization or VPC name.
-  Non-wildcard certificates also publish each hostname.
+  Individual requests expose hostnames in public challenge lookups even if
+  issuance fails. Individual certificates also publish them in public logs.
 - **`.dev` requires HTTPS in browsers.** The whole `.dev` domain is on the
   browsers' HTTPS-only preload list, so a `gvpc.dev` name serving plain HTTP
   does not open in a browser. `datum.internal` names are unaffected.
@@ -129,11 +139,11 @@ The VPC's status, datumctl and the portal show its `gvpc.dev` domain next to
 
 | Risk | Mitigation |
 |---|---|
-| Every VPC shares one Let's Encrypt rate limit for `gvpc.dev`. | Add `gvpc.dev` to the Public Suffix List so each VPC domain counts on its own. General availability waits for the entry to reach Let's Encrypt. |
+| VPCs share the Let's Encrypt registered-domain limit for `gvpc.dev`. | Add `gvpc.dev` to the Public Suffix List so each VPC domain counts on its own. General availability waits for the entry to reach Let's Encrypt. |
 | One customer's site sets cookies read by another customer's site. | The same Public Suffix List entry makes each VPC domain a separate site in browsers. |
 | A workload obtains a certificate for another VPC's names. | Challenge records can be written only under the requesting VPC's own label, by a principal authorized on that VPC. |
 | A deleted VPC's label is reused, and old certificates match the new owner's names. | Labels are never reused. |
-| A `gvpc.dev` certificate is used for phishing. | Public DNS returns no addresses for `gvpc.dev` names, so they resolve only inside the VPC that owns them. |
+| Private addresses appear in public DNS. | Public DNS returns no addresses for `gvpc.dev` names, so they resolve only inside the VPC that owns them. |
 | Another certificate authority issues for `gvpc.dev`. | CAA records allow Let's Encrypt only. |
 
 ## Design details
@@ -142,82 +152,160 @@ The VPC's status, datumctl and the portal show its `gvpc.dev` domain next to
 flowchart LR
   W[Workload in VPC] -->|web-01.label.gvpc.dev| R[VPC resolver]
   R -->|label matches this VPC| P[Private DNS context]
-  R -->|any other gvpc.dev name| X[Public DNS: no addresses]
-  C[ACME client in VPC] -->|request challenge record| A[Datum challenge API]
-  A -->|_acme-challenge TXT| PUB[Public gvpc.dev zone]
-  LE[Let's Encrypt] -->|DNS-01 lookup| PUB
+  R -->|challenge TXT and authority discovery| PUB[Public gvpc.dev zone]
+  C[ACME client in VPC] -->|scoped credential| A[Private Datum challenge API]
+  A -->|challenge TXT| PUB
+  C -->|Datum managed outbound HTTPS| LE[Let's Encrypt]
+  LE -->|DNS-01 lookup| PUB
 ```
 
-- **VPC label.** Assigned at VPC creation: random, lowercase alphanumeric,
-  about 15 characters, unique across Datum and never reused.
-- **Private resolution.** DNS allocates `<vpc-label>.gvpc.dev` as a second
-  managed zone in the VPC's DNS context and mirrors automatic `datum.internal`
-  records into it. Existing zone association rules decide which other VPCs may
-  resolve it.
-- **Public zone.** `gvpc.dev` is hosted on Datum's authoritative DNS. It holds
-  only CAA records, the Public Suffix List verification record and
-  `_acme-challenge` TXT records. It never holds address records.
-- **Challenge API.** An authorized principal writes and removes
-  `_acme-challenge` TXT records under its VPC's label. Datum ships an ACME
-  client integration (a cert-manager DNS-01 webhook and a lego/certbot
-  provider) so customers do not script the API.
+### Ownership and resolution
 
-<<[UNRESOLVED challenge authentication]>>
-How a workload proves it may write challenge records:
+Network services assigns one immutable random lowercase alphanumeric label
+of about 15 characters to each new and existing logical network. All cells
+use the same assignment. Customers choose only the resource label, such as
+`web` or `db`. They cannot choose or rotate the VPC label.
 
-1. A credential scoped to one VPC's challenge records, issued through the Datum
-   API. Works with any ACME client; the credential has to be stored on the
-   workload.
-2. An endpoint inside the VPC that accepts requests by network attachment, so
-   the workload carries no credential (the model of `tailscale cert`). This
-   needs a Datum agent or client on the workload.
+Galactic allocates [globally unique fabric identities](https://github.com/datum-cloud/galactic/blob/main/docs/controller/README.md),
+but its [allocator](https://github.com/datum-cloud/galactic/blob/main/internal/cloud/fabricidentity/identity.go)
+deliberately lets a recreated network inherit an identity while its claim
+persists. Retention can also expire. Bind the DNS assignment to the
+project and immutable source network UID. Persist retired assignments
+across restore and never reissue them, even on same-name recreation.
 
-Proposed: option 1 for the first release, option 2 later.
-<<[/UNRESOLVED]>>
+Product services submit addresses and eligibility once. DNS mirrors each
+automatic single-label resource registration into a second managed zone in
+the same resolver context, including updates and withdrawals. Customer
+zones, aliases and peer discovery names are outside this mapping. Reserve
+`gvpc.dev` and its descendants against customer zone claims. Reject
+association of the HTTPS zone with any other network. Only the owning
+context answers private address queries. All other views have no addresses.
+Backfill must preserve existing associations even at the current zone limit.
+Account for the extra managed zone separately and surface existing namespace
+conflicts before enabling it.
 
-<<[UNRESOLVED label choice]>>
-Whether customers may choose or regenerate their VPC label. A chosen label
-reveals more in Certificate Transparency logs; regenerating one retires every
-issued certificate's names.
-<<[/UNRESOLVED]>>
+### Issuance and renewal
 
-The DNS service owns the managed zone, the public zone and the challenge API.
-Network services assigns the label. Product services publish records once,
-and DNS mirrors them into both domains.
+DNS operates the public zone and a privately reachable challenge API.
+Apart from DNS infrastructure records, publish only Let's Encrypt CAA,
+PSL verification and challenge TXT records. Provide revocable, expiring
+credentials with overlapping rotation. Bind each to the owning network UID
+and either a specific registration UID or explicit VPC wildcard authority.
+Network attachment alone grants no issuance rights.
+
+Accept a challenge digest and authorized resource reference or wildcard
+request. Construct the exact owner server-side as
+`_acme-challenge.<resource>.<label>.gvpc.dev` or
+`_acme-challenge.<label>.gvpc.dev`. Allow no arbitrary owners, delegations,
+CNAMEs or other record types. DNS-01 proves control of both a base name
+and its immediate wildcard at the same owner. Resource credentials therefore
+also authorize a wildcard below that resource, where Datum serves no names.
+VPC wildcard authority also covers the apex. Audit writes, limit outstanding
+values per principal and VPC, add and delete individual values idempotently,
+and expire abandoned values without disturbing concurrent orders.
+
+Datum provides redundant outbound HTTPS connectivity from each supported
+VPC to the Let's Encrypt directory and ACME endpoints, including renewals
+from networks without customer internet gateways. Preserve end-to-end TLS.
+Provide DNS resolution for those endpoints and a private recursive resolver
+path to the public challenge view. Never require inbound connections.
+Exercise failover and renewals with customer internet egress disabled.
+
+The private zone would otherwise hide public TXT records during client
+self-checks. Route challenge TXT lookups to the public view. Provide a
+private resolver endpoint exposing public authority discovery and TXT
+answers for ACME checks. Configure [cert-manager recursive-only checks](https://cert-manager.io/docs/configuration/acme/dns01/)
+against that endpoint. Ship and test a cert-manager webhook, certbot DNS
+plugin, lego provider and Caddy DNS module. Document resolver configuration
+for each, including any direct authority access required. Bound retries
+using positive and negative TTLs and report propagation timeouts.
+
+### Readiness is a release requirement
+
+Follow the [Private DNS API contract](https://github.com/datum-cloud/dns/blob/main/docs/architecture/private-dns/api-contract.md)
+and [serving canary](https://github.com/datum-cloud/dns/pull/319).
+Expose the same conditions, reasons, observed generations and transition
+times through the API, datumctl and portal. Automation must be able to wait
+on these conditions without sleeps or trial certificate orders.
+
+| Condition | Evidence required for True |
+|---|---|
+| DomainAssigned | The durable assignment matches the live network UID. |
+| PrivateDNSReady | The resolver context and required regional access bindings are Ready, the HTTPS zone is Published and a VPC canary returns the expected address. |
+| ChallengePublicationReady | A synthetic challenge passes write, exact TXT readback from every advertised authority and the private client path, and cleanup. |
+| ACMEReachable | The VPC path resolves and fetches the production directory over verified HTTPS and reaches the advertised nonce endpoint. |
+| CertificateChallengesReady | All four conditions above are current and true. |
+
+For each resource also require current registration and contribution
+`Published=True` for the HTTPS mirror, with `status.publishedRevision`
+matching the intended revision. Track mirror evidence separately so a
+working internal name cannot mask a missing HTTPS record. Regional
+acknowledgments alone do not prove a local client path. Verify each enabled
+path with an expected-answer probe. A negative isolation test must first
+prove the querying resolver works.
+
+Ignore stale generations and replaced UIDs. Require valid serving leases
+and probe results within a published freshness window. Report Unknown
+when evidence expires or observations are unavailable, False for a known
+failure, and include the failing dependency and region. Only True permits
+a positive readiness indication. For each real challenge report publication
+only after its exact value is visible through both views. A successful
+platform check cannot guarantee CA approval, customer credentials or
+certificate installation.
 
 ## Production readiness review questionnaire
 
-Pending implementation design. Complete the questionnaire before changing the
-enhancement status to implementable.
-
 ### Feature enablement and rollback
 
-Define whether existing VPCs receive a label automatically, and what happens
-to issued certificates if the feature is turned off for a VPC.
+Backfill in stages after checking zone capacity and conflicts. On disablement
+stop new challenges, revoke credentials, clean pending TXT values and
+withdraw the mirror while preserving `datum.internal`. Keep the assignment
+on temporary disablement. Retire it permanently on deletion. Revoke resource
+access on replacement. Existing certificates can remain valid until expiry
+or CA revocation. Document revocation and key disposal before reusing a
+resource name. Removing TXT records cannot invalidate an issued certificate
+or cancel an existing CA authorization.
 
 ### Rollout, upgrade, and rollback planning
 
-General availability depends on the Public Suffix List entry reaching Let's
-Encrypt.
+Gate general availability on verified PSL adoption by Let's Encrypt and
+supported browsers. This separates registered-domain limits and browser
+sites across VPCs. Account limits and within-VPC cookie sharing remain.
+Until adoption, restrict trials to controlled test tenants. If declined,
+hold multi-tenant rollout and revisit the domain choice.
+
+Before release, test initial issuance and unattended renewal with each client
+against staging, plus controlled production validation. Exercise concurrent
+orders, cached negative answers, credential rotation, backend loss, stale
+acks, same-name recreation and outbound path failover. Halt rollout on
+cross-VPC answers, unauthorized publication or false readiness.
 
 ### Monitoring requirements
 
-Define targets for challenge record publication time and private resolution
-of `gvpc.dev` names. Track Let's Encrypt rate limit use per VPC domain.
+Measure time to private publication, public TXT visibility, cleanup and
+readiness recovery by region. Alert on failed canaries, stale evidence,
+unexpected public records and ACME path failures. Set probe intervals,
+freshness limits, availability targets and incident ownership before alpha.
 
 ### Dependencies
 
-Private DNS, Datum authoritative DNS for the public zone, Let's Encrypt and
-the Public Suffix List.
+Coordinate the second managed zone and reserved suffix with
+[Private DNS #922](https://github.com/datum-cloud/enhancements/pull/922).
+Network services owns assignment and outbound connectivity. DNS owns
+both views, challenge publication and readiness evidence. Protect registrar
+access and renewals separately from challenge credentials.
 
 ### Scalability
 
-One managed zone and one label per VPC. Challenge records are short-lived.
+Budget one additional managed zone per VPC. Share public and egress probes
+only across equivalent serving paths. Use staging for recurring issuance
+tests to conserve production limits.
 
 ### Troubleshooting
 
-Define how customers diagnose a challenge record that never appears and a
-`gvpc.dev` name that does not resolve.
+Show the affected name, publication revision, last successful check and
+next retry. Distinguish missing private answers, public propagation delay,
+unreachable ACME endpoints and client-side issuance errors.
 
 ## Implementation history
 
@@ -237,9 +325,8 @@ public logs.
 
 ## Infrastructure needed
 
-- Register `gvpc.dev`, plus `gvpc.app`, `gvpc.cloud`, `gvpc.io` and
-  `datumvpc.net`. The other four are held so no one can register lookalikes,
-  and serve nothing.
+- Register and maintain `gvpc.dev`. Evaluate defensive registrations separately.
+
 - Delegate `gvpc.dev` to Datum authoritative DNS and publish CAA records that
   allow Let's Encrypt only.
 - Submit `gvpc.dev` to the private section of the Public Suffix List.
