@@ -1,19 +1,20 @@
 @startuml
 !include <C4/C4_Component>
 LAYOUT_WITH_LEGEND()
-title Managed HTTPS | Service activation
+title Managed HTTPS | Key custody and activation
 AddElementTag("new", $bgColor="#9be6c6", $fontColor="#103529", $legendText="Proposed component")
-Container_Ext(api, "Datum API", "Resource status", "Records desired mode, target UID and endpoint status")
-Container_Boundary(agent, "Managed HTTPS") {
-  Component(schedule, "Renewal scheduler", "Reconciliation", "Resumes pending orders and retries before expiry", $tags="new")
-  Component(order, "ACME client", "DNS-01", "Obtains the signed chain", $tags="new")
-  Component(install, "Activation controller", "Service integration", "Verifies the active certificate over private HTTPS", $tags="new")
+Container_Ext(issuer, "Datum certificate service", "Proposed CSR integration", "Checks the grant and CSR signature and manages ACME orders")
+Container_Boundary(target, "Private service") {
+  Component(keys, "Service key manager", "Protected service storage", "Generates, retains, rotates and destroys the TLS key", $tags="new")
+  Component(request, "Certificate request", "Service identity", "Signs a fresh CSR for the approved name on renewal", $tags="new")
+  Component(activate, "TLS activation", "Service integration", "Checks the chain, name, target UID and public key match", $tags="new")
+  Component(verify, "Endpoint check", "Private TLS", "Verifies the expected certificate on every serving path", $tags="new")
 }
-Container_Ext(service, "Private service", "Service endpoint", "Handles TLS and rotation for customers")
-Rel_D(api, schedule, "Supplies authorized target")
-Rel_D(schedule, order, "Requests issuance or renewal")
-Rel_R(order, install, "Provides verified certificate")
-Rel_U(install, api, "Reports revision and expiry")
-Rel_R(install, service, "Checks activation")
+Container_Ext(api, "Datum API", "Resource status", "Reports HTTPS readiness and renewal health")
+Rel_R(keys, request, "Signs locally")
+Rel_R(request, issuer, "Signed CSR only")
+Rel_D(issuer, activate, "Signed chain only")
+Rel_L(activate, verify, "Activates certificate")
+Rel_D(verify, api, "Reports revision and expiry")
 SHOW_LEGEND()
 @enduml

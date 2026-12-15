@@ -101,13 +101,30 @@ context can serve its addresses. Prohibit cross-network association.
 
 ### Managed issuance and service activation
 
+Extend Datum's [certificate service](https://github.com/milo-os/certificates)
+for managed issuance. Its [TLSCertificate API](https://github.com/milo-os/certificates/blob/main/api/v1alpha1/tlscertificate_types.go)
+currently accepts names and issuance mode. The [controller](https://github.com/milo-os/certificates/blob/main/internal/controller/tlscertificate_controller.go)
+uses cert-manager and stores the issued key pair. The Envoy edge
+[mirrors wildcard key pairs](https://github.com/datum-cloud/network-services-operator/blob/main/internal/controller/gateway_certificate_service.go#L576-L662)
+to gateway Secrets. Private HTTPS requires a new certificate signing
+request (CSR) path with direct TXT validation and isolated ACME accounts.
+Never fall back to the existing Secret or CNAME delegation path.
+
 Authorize enablement against the target service and registration UIDs.
 Use a short-lived service identity scoped to the approved name. DNS
 publication alone never starts an order. Report unsupported targets
 before ordering and never switch to custom mode automatically.
-Use separate service keys by default. Keep secrets out of logs and status.
-Recheck the target UID, chain, hostname and validity before activation.
-Each service handles TLS and verifies the live endpoint.
+
+Each service generates, stores, rotates and destroys its TLS key in
+protected storage within its own security boundary. Only a signed CSR
+leaves that boundary for issuance. The certificate service never generates,
+receives or stores the service key. It verifies the CSR signature and
+requires the exact authorized name as the sole subject alternative name.
+Reject extra identifiers or stale grants before ordering.
+
+On initial issuance and renewal, return only the signed chain. Before
+activation the service rechecks the target UID, hostname, validity,
+trust chain and match to its local key. Keep secrets out of logs and status.
 
 Persist pending orders across restarts, serialize renewals per target
 and retry with jitter and CA backoff before expiry. Preserve the last
@@ -139,8 +156,11 @@ retirement duties for their accounts.
 ### DNS-01 authorization
 
 DNS operates the public zone and a privately reachable challenge API.
-Apart from DNS infrastructure records, publish only Let's Encrypt CAA,
-PSL verification and challenge TXT records. Provide revocable, expiring
+Limit public data beyond DNS infrastructure to PSL verification, challenge
+TXT and [CAA](https://letsencrypt.org/docs/caa/). Set both `issue` and
+`issuewild` to `letsencrypt.org;validationmethods=dns-01` at `gvpc.dev`.
+
+Provide revocable, expiring
 credentials with overlapping rotation. Bind each to the owning network UID
 and either a specific registration UID or explicit VPC wildcard authority.
 Network attachment alone grants no issuance rights.
@@ -246,6 +266,9 @@ with controlled orders.
   gateway through restart and failover. Exercise failed activation,
   expiry alerts and rollback. Test handoff, issuance and unattended renewal
   with each supported custom client.
+- Verify that no service TLS key reaches the issuer during issuance or
+  rotation. Reject invalid CSR signatures, extra names and key mismatches.
+  Check DNS-01-only CAA policy for host and wildcard orders.
 - Confirm rejection of cross-target account reuse, unauthorized TXT writes,
   workload egress, off-host links and redirects. Test owner disablement,
   compromise recovery and same-name recreation.

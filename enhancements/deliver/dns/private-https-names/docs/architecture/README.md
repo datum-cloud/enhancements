@@ -31,7 +31,7 @@ and withdrawals. Peer associations cannot expose the mirror.
 
 ## Level 2 · Issuance and renewal
 
-Datum operates ACME with a separate account per network, target and grant.
+The Datum certificate service will operate ACME with a separate account per network, target and grant.
 Only the managed client can use the restricted CA path. No customer VPC
 route is added. Optional customer clients use customer-approved egress.
 After the managed client sees the exact TXT value through the public view, it
@@ -44,6 +44,10 @@ queries continue to use the private view throughout renewal.
 [Issuance source](issuance.puml)
 
 ## Level 3 · Managed HTTPS activation
+
+The proposed CSR path keeps TLS private keys inside the private service.
+The certificate service validates the signed request and returns the public
+chain. Its ACME account key is separate from the TLS key.
 
 The service activates and rotates TLS automatically. Customers use the HTTPS
 URL once the service verifies the active certificate from inside the VPC.
