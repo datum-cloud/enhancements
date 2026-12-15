@@ -26,7 +26,7 @@ Tracking issue: [Trusted HTTPS for private VPC services (#974)](https://github.c
 ## Summary
 
 Every Galactic VPC gets a second private domain under `gvpc.dev`, such as
-`abcdef123456789.gvpc.dev`. Names in it resolve only inside the VPC, like
+`m7q2v9k4x6p8r3s.gvpc.dev`. Names in it resolve only inside the VPC, like
 `datum.internal`, but they sit under a real public domain, so services can get
 Let's Encrypt certificates that browsers and clients trust without extra setup.
 
@@ -80,11 +80,15 @@ When you create a VPC, Datum assigns it a random label and the domain
 `<vpc-label>.gvpc.dev`. Every automatic `datum.internal` name also exists
 under that domain.
 
+For example, take VPC ID `21` from [Galactic’s CNI examples](https://github.com/datum-cloud/galactic/blob/main/docs/cni/conflist-examples.md).
+Suppose Datum assigns it the domain `m7q2v9k4x6p8r3s.gvpc.dev`. Use the
+domain from VPC status in both the certificate request and the HTTPS URL.
+
 ```console
 $ dig +short AAAA web-01.datum.internal.
 2001:db8:123::10
 
-$ dig +short AAAA web-01.abcdef123456789.gvpc.dev.
+$ dig +short AAAA web-01.m7q2v9k4x6p8r3s.gvpc.dev.
 2001:db8:123::10
 ```
 
@@ -92,7 +96,7 @@ From outside the VPC, including the public internet, the name has no
 addresses:
 
 ```console
-$ dig @1.1.1.1 +short AAAA web-01.abcdef123456789.gvpc.dev.
+$ dig @1.1.1.1 +short AAAA web-01.m7q2v9k4x6p8r3s.gvpc.dev.
 $
 ```
 
@@ -104,14 +108,14 @@ Datum publishes the challenge record in public DNS for names in your VPC's
 domain only.
 
 A VPC administrator can request a wildcard,
-`*.abcdef123456789.gvpc.dev`. It keeps individual hostnames out of public
+`*.m7q2v9k4x6p8r3s.gvpc.dev`. It keeps individual hostnames out of public
 Certificate Transparency logs. Use individual certificates and separate keys
 when tenants within the VPC should have independent service identities.
 Anyone with a shared wildcard key can impersonate every covered service
 to a client that connects to them, even when all traffic stays inside the VPC.
 
 ```console
-$ curl https://web-01.abcdef123456789.gvpc.dev/healthz
+$ curl https://web-01.m7q2v9k4x6p8r3s.gvpc.dev/healthz
 ok
 ```
 
@@ -132,8 +136,8 @@ The VPC's status, datumctl and the portal show its `gvpc.dev` domain next to
   does not open in a browser. `datum.internal` names are unaffected.
 - **Certificates are short-lived.** Let's Encrypt certificates last weeks, not
   years, so renewal must be automated. Standard ACME clients already do this.
-- **A wildcard covers one level.** `*.abcdef123456789.gvpc.dev` covers
-  `web-01.abcdef123456789.gvpc.dev` but not deeper names.
+- **A wildcard covers one level.** `*.m7q2v9k4x6p8r3s.gvpc.dev` covers
+  `web-01.m7q2v9k4x6p8r3s.gvpc.dev` but not deeper names.
 
 ### Risks and mitigations
 
@@ -165,6 +169,12 @@ Network services assigns one immutable random lowercase alphanumeric label
 of about 15 characters to each new and existing logical network. All cells
 use the same assignment. Customers choose only the resource label, such as
 `web` or `db`. They cannot choose or rotate the VPC label.
+
+Galactic [reads the 32-bit index](https://github.com/datum-cloud/galactic/blob/main/internal/cloud/fabricidentity/identity.go)
+of an allocated IPv6 /64 within a /32 and represents the VPC ID in
+[Base62](https://github.com/datum-cloud/galactic/blob/main/internal/cloud/identifier/identifier.go).
+Base62 distinguishes uppercase and lowercase letters. DNS treats them as
+equivalent, so lowercasing an ID can collapse distinct networks onto one name.
 
 Galactic allocates [globally unique fabric identities](https://github.com/datum-cloud/galactic/blob/main/docs/controller/README.md),
 but its [allocator](https://github.com/datum-cloud/galactic/blob/main/internal/cloud/fabricidentity/identity.go)
