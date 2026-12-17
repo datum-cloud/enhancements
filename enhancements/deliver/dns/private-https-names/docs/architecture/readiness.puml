@@ -1,0 +1,22 @@
+@startuml
+!include <C4/C4_Component>
+LAYOUT_WITH_LEGEND()
+title Certificate readiness | Evidence and status
+AddElementTag("new", $bgColor="#9be6c6", $legendText="Proposed component")
+
+Container_Ext(network, "Network services", "Datum API", "Provides assignment and exposes VPC status")
+Container(control, "Private DNS controller", "Go", "Reports publication revisions and regional acknowledgments")
+Container_Boundary(checks, "Datum DNS / Readiness controller") {
+  Component(priv, "Private answer check", "DNS canary", "Verifies the expected address on each enabled path", $tags="new")
+  Component(txt, "Challenge check", "Synthetic DNS-01", "Writes, verifies and cleans up one unique TXT value", $tags="new")
+  Component(outbound, "ACME path check", "HTTPS probe", "Fetches directory and nonce through managed egress", $tags="new")
+  Component(status, "Condition evaluation", "Reconciliation", "Checks UID, generation, leases and evidence freshness", $tags="new")
+}
+Rel_D(control, priv, "Supplies current publication evidence")
+Rel_D(priv, status, "PrivateDNSReady")
+Rel_D(txt, status, "ChallengePublicationReady")
+Rel_D(outbound, status, "ACMEReachable")
+Rel_R(network, status, "DomainAssigned")
+Rel_L(status, network, "CertificateChallengesReady")
+SHOW_LEGEND()
+@enduml
