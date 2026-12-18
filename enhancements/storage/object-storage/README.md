@@ -24,10 +24,10 @@ including full S3 IAM.
   tools.** Its backup jobs, SDK clients and tools like `rclone` already speak
   S3. It wants to point them at a new endpoint with new keys and keep working,
   without a second vendor account or a second bill.
-- **A compliance team needs records it can prove were never changed.** Audit
-  exports must keep every version and be impossible to delete for seven
-  years. Today it buys this from a separate
-  storage vendor and reconciles that bill with its Datum invoice.
+- **A team needs exports that a bad script or a stolen key can't wipe.**
+  Its monthly exports must keep every version and be protected from deletion
+  for seven years. Today it buys this from a separate storage vendor and
+  reconciles that bill with its Datum invoice.
 - **A developer wants to manage buckets where the rest of the project
   lives.** They create a bucket, set its region and tags, and issue a key for
   an application from the Portal or `datumctl`, with the same roles that
@@ -59,6 +59,7 @@ These are candidates for v2:
 - Console access and MFA for S3 credentials. Access keys are programmatic
   only.
 - Bucket access logging.
+- Compliance-mode object lock, which nobody can override, Datum included.
 - Bucket replication, bucket policies and ACLs, public access, lifecycle
   rules and static website hosting.
 
@@ -93,7 +94,7 @@ second account.
 They choose **Create bucket**, enter `audit-exports`, and pick the region
 `us-east-1`. They turn on **Versioning**, which makes **Object lock**
 available, and enable it with a default retention of seven years in
-compliance mode. They add the tags `team=compliance` and `env=prod`. Before
+governance mode. They add the tags `team=data` and `env=prod`. Before
 creating, the form warns that object lock can't be turned off later. For the
 S3 name they choose **Add a unique suffix** with the prefix `audit-exports-`
 rather than an exact name, and the Portal shows the result,
@@ -134,13 +135,14 @@ If the tool tries to write to a bucket the key isn't limited to, the S3 API
 returns `AccessDenied`, as any S3 service would. If it tries to create a
 bucket, the request is also denied: buckets are created in Datum.
 
-#### Keep audit records that can't be changed
+#### Protect exports from deletion
 
-As a compliance lead, I want our monthly exports to be impossible to delete
-before their retention ends. Our bucket has versioning and object lock with a
-seven-year compliance retention. When someone with an **Admin** key tries to
+As a platform lead, I want our monthly exports to survive a bad script or a
+stolen key. Our bucket has versioning and object lock with a seven-year
+governance retention. When an application with a **Read-write** key tries to
 delete a version of `export-2026-12.parquet`, the request is refused because
-the object is locked.
+the version is locked. Only someone with an **Admin** key can override the
+lock, and only by asking for it explicitly.
 
 If I try to enable object lock without versioning, the request is rejected:
 "Object lock requires versioning." If I try to turn off object lock or
@@ -163,7 +165,7 @@ project `ml`."
 
 Buckets and access keys are Datum resources in the project. Datum is the
 source of truth for buckets; access keys are served live from the provider.
-In this proposed fragment, a compliance bucket is
+In this proposed fragment, a protected bucket is
 written to by one key. The API group name is not final.
 
 ```yaml
@@ -179,11 +181,11 @@ spec:
   objectLock:                    # Set at creation, only with versioning; can't be removed.
     enabled: true
     defaultRetention:            # Optional. Applies to new objects without their own retention.
-      mode: Compliance           # Compliance or Governance, as in S3.
+      mode: Governance           # Only Governance in v1. Compliance is planned for v2.
       years: 7                   # Set exactly one of years or days, as a whole number.
       # days: 90                 # For example, 90 days instead of 7 years.
   tags:                          # Standard S3 bucket tags.
-    team: compliance
+    team: data
     env: prod
 status:
   bucketName: audit-exports-k3f9x2   # The final S3 name clients use, in both modes.
@@ -343,10 +345,31 @@ controller's repository, not in this document.
 - **Versioning** can be enabled and later suspended, unless object lock is on.
 - **Object lock** requires versioning and is set when the bucket is created.
   Once on, it can't be turned off. The default retention is set in days or
-  years. Compliance retention can't be shortened by anyone; governance
-  retention can be bypassed only with an `Admin` key.
+  years. v1 offers governance mode only: locked versions can be deleted
+  early only with an `Admin` key that explicitly bypasses the lock.
 - **Tags** are standard S3 bucket tags, visible in Datum and through the S3
   API.
+
+### Deleting buckets, the service and the project
+
+- **A bucket** can be deleted only when it's empty, including every object
+  version and delete marker. Customers empty it with an S3 client; locked
+  versions need an `Admin` key that bypasses the lock. Otherwise deletion is
+  refused: "Bucket `audit-exports` still has 1,240 object versions. Delete
+  them with an S3 client before deleting the bucket."
+- **Turning off Object Storage, or deleting the project,** is never blocked
+  and deletes everything. The provider controller empties every bucket,
+  overriding governance locks with the project's root key, deletes the
+  buckets and access keys, and closes the storage account. It can't be
+  undone, and the confirmation lists the buckets and their size. The
+  deletion runs in the background.
+- **Who pays.** The customer pays for storage until it's deleted. The
+  provider keeps billing deleted data for a minimum period, and that appears
+  on the customer's final invoice.
+
+Governance mode is what makes this possible: Datum can always remove the
+data. Compliance mode would leave data that nobody can delete for years,
+which is why it waits for v2.
 
 ### White label and isolation
 
