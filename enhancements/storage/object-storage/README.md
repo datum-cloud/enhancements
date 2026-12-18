@@ -107,7 +107,7 @@ aws s3 cp export-2026-12.parquet s3://audit-exports/ \
   --endpoint-url https://s3.us-east-1.<datum-domain>
 ```
 
-The same works from the CLI:
+The same works from the CLI, which prints the secret once:
 
 ```sh
 datumctl objectstorage keys create export-job \
@@ -158,8 +158,9 @@ project `ml`."
 
 ### API Design
 
-Buckets and access keys are Datum resources in the project, and Datum is the
-source of truth for both. In this proposed fragment, a compliance bucket is
+Buckets and access keys are Datum resources in the project. Datum is the
+source of truth for buckets; access keys are served live from the provider.
+In this proposed fragment, a compliance bucket is
 written to by one key. The API group name is not final.
 
 ```yaml
@@ -185,7 +186,7 @@ status:
     - type: Ready                # False with a reason while the provider is unreachable.
       status: "True"
 ---
-apiVersion: objectstorage.datumapis.com/v1alpha1
+apiVersion: keys.objectstorage.datumapis.com/v1alpha1   # Its own group: served by an aggregated API server.
 kind: AccessKey
 metadata:
   name: export-job
@@ -193,7 +194,8 @@ spec:
   level: ReadWrite               # ReadOnly, ReadWrite or Admin.
   buckets: [audit-exports]       # Optional. Empty means every bucket in the project.
 status:
-  accessKeyId: <access-key-id>   # The secret is returned only in the create response.
+  accessKeyId: <access-key-id>
+  secretAccessKey: <secret>      # Only in the create response. Never stored or returned again.
 ```
 
 > [!WARNING]
@@ -217,13 +219,25 @@ A key's level and buckets can be changed after it's created, and take effect
 within seconds. Its secret can't be shown again; to rotate, create a new key
 and delete the old one.
 
+**How keys are served.** Access keys work like Datum service account keys:
+they're served by an aggregated API server in the provider controller, not
+stored in Datum. Creating
+a key calls the provider right away: it creates the key's identity, attaches
+the policy for its level and buckets, and returns the secret in the create
+response. That is the only time the secret is shown. Listing and reading keys
+asks the provider live and never returns the secret. The provider is the only
+record of a key, so Datum never stores customer secrets. If the provider is
+unreachable, creating, listing and deleting keys fail until it's back, which
+costs nothing extra: without the provider, no key could be used anyway.
+
 ### How it works
 
-Datum stores `Bucket` and `AccessKey` resources in the project, and the
-provider controller (see [Providers](#providers)) applies them to the
-provider. Datum doesn't depend on the provider
-to answer: if the provider is unreachable, the Datum API still lists and
-shows buckets and keys, and changes are applied once it's back. Because keys
+Datum stores `Bucket` resources in the project, and the provider controller
+(see [Providers](#providers)) applies them to the provider. For buckets,
+Datum doesn't depend on the provider to answer: if the provider is
+unreachable, the Datum API still lists and shows buckets, and changes are
+applied once it's back. Access keys are the exception and are read from the
+provider, as described above. Because keys
 can't create or change buckets, nothing changes a bucket behind Datum's back,
 and there is nothing to sync.
 
@@ -251,8 +265,8 @@ This is the approach we want: the Object Storage service is
 provider-agnostic, and each storage provider is integrated by its own
 provider controller.
 
-- **The Object Storage service** owns the customer-facing resources
-  (`Bucket`, `AccessKey`) and their validation. It never calls a provider.
+- **The Object Storage service** defines the customer-facing resources
+  (`Bucket`, `AccessKey`) and validates them. It never calls a provider.
 - **An operator configures an `ObjectStorageClass`**, a cluster-scoped
   resource that names the provider controller and points at provider-owned
   configuration through `parametersRef`. The class has no provider-specific
@@ -264,8 +278,10 @@ provider controller.
   never choose or see a provider.
 - **The provider controller** watches resources of its class. It creates the
   storage account, keeps the provider's identifiers and the root key in its
-  own resources, applies buckets and keys at the provider, and writes
-  normalized status back: endpoint, `Ready`, access key ID.
+  own resources, applies buckets at the provider and writes normalized
+  status back: endpoint, `Ready`. It also runs the aggregated API server
+  for `AccessKey`, creating, listing and deleting keys directly at the
+  provider.
 
 ```yaml
 apiVersion: objectstorage.datumapis.com/v1alpha1
