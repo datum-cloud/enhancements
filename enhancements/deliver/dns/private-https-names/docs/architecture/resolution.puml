@@ -1,0 +1,25 @@
+@startuml
+!include <C4/C4_Container>
+LAYOUT_WITH_LEGEND()
+title Datum DNS | Private address publication
+AddElementTag("new", $bgColor="#9be6c6", $fontColor="#103529", $legendText="Proposed addition")
+
+Container_Ext(network, "Network services", "Datum API", "Owns the immutable label and network UID")
+Container_Ext(product, "Product controller", "Datum API", "Publishes eligible addresses once")
+System_Boundary(dns, "Datum DNS") {
+  Container(records, "Registration and contribution", "Kubernetes resources", "Identify the resource and desired address revision")
+  Container(control, "Private DNS controller", "Go", "Compiles the existing managed zone")
+  Container(mirror, "HTTPS mirror", "Controller extension", "Copies eligible single-label names and withdrawals", $tags="new")
+  Container(resolver, "VPC resolver", "Private DNS", "Selects the owning context before answering")
+}
+Container_Ext(app, "Tenant application", "HTTPS client", "Connects using the full gvpc.dev hostname")
+
+Rel_R(product, records, "Updates registration and addresses")
+Rel_D(records, control, "Supplies current revision")
+Rel_D(network, mirror, "Supplies domain and UID")
+Rel_D(records, mirror, "Supplies same revision")
+Rel_D(control, resolver, "Publishes datum.internal")
+Rel_D(mirror, resolver, "Publishes VPC-only HTTPS zone")
+Rel_U(app, resolver, "Queries either name", "DNS")
+SHOW_LEGEND()
+@enduml

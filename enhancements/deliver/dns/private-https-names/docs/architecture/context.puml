@@ -1,0 +1,23 @@
+@startuml
+!include <C4/C4_Context>
+LAYOUT_WITH_LEGEND()
+title Private HTTPS | System context
+
+Person_Ext(owner, "Customer", "Uses private services")
+System_Ext(client, "Tenant application", "Runs inside the owning VPC")
+System(service, "Private service", "Retains its TLS key and activates HTTPS")
+System(network, "Network services", "Assigns a permanent domain and provides outbound connectivity")
+System(dns, "Datum DNS", "Resolves private addresses and publishes public challenge proofs")
+System_Ext(ca, "Let's Encrypt", "Validates domain control and issues certificates")
+
+Rel_R(owner, network, "Reads domain and status", "Datum API")
+Rel_D(owner, service, "Enables private HTTPS")
+Rel_R(network, dns, "Binds domain to network UID")
+Rel_R(client, service, "Verifies full hostname", "Private HTTPS")
+Rel_D(client, dns, "Looks up address", "Private DNS")
+System(agent, "Datum certificate service", "Proposed CSR issuance and renewal")
+Rel_D(service, agent, "Submits signed CSR")
+Rel_R(agent, dns, "Requests scoped proof", "Private HTTPS")
+Rel_D(agent, ca, "Orders and renews via managed egress", "ACME")
+Rel_R(ca, dns, "Checks TXT proof", "Public DNS")
+@enduml
