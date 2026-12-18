@@ -93,8 +93,11 @@ second account.
 They choose **Create bucket**, enter `audit-exports`, and pick the region
 `us-east-1`. They turn on **Versioning**, which makes **Object lock**
 available, and enable it with a default retention of seven years in
-compliance mode. They add the tags `team=compliance` and `env=prod`. Before creating, the form warns
-that object lock can't be turned off later.
+compliance mode. They add the tags `team=compliance` and `env=prod`. Before
+creating, the form warns that object lock can't be turned off later. For the
+S3 name they choose **Add a unique suffix** with the prefix `audit-exports-`
+rather than an exact name, and the Portal shows the result,
+`audit-exports-k3f9x2`, with a copy button.
 
 For their export job, they open **Access keys**, create the key `export-job`,
 choose **Read-write** and limit it to `audit-exports`. The Portal shows the
@@ -103,7 +106,7 @@ secret once:
 ```sh
 export AWS_ACCESS_KEY_ID=<access-key-id>
 export AWS_SECRET_ACCESS_KEY=<secret>   # shown once; create a new key if lost
-aws s3 cp export-2026-12.parquet s3://audit-exports/ \
+aws s3 cp export-2026-12.parquet s3://audit-exports-k3f9x2/ \
   --endpoint-url https://s3.us-east-1.<datum-domain>
 ```
 
@@ -167,8 +170,10 @@ written to by one key. The API group name is not final.
 apiVersion: objectstorage.datumapis.com/v1alpha1
 kind: Bucket
 metadata:
-  name: audit-exports            # Also the S3 bucket name clients use.
+  name: audit-exports            # Datum name. Keys and the Portal refer to the bucket by it.
 spec:
+  bucketNamePrefix: audit-exports-   # The controller adds a suffix and guarantees the name is free.
+  # bucketName: audit-exports    # Or an exact name; the validating webhook checks it's free. Set exactly one; both immutable.
   region: us-east-1              # Chosen at creation; immutable.
   versioning: Enabled            # Enabled or Suspended. Can't be suspended while object lock is on.
   objectLock:                    # Set at creation, only with versioning; can't be removed.
@@ -181,6 +186,7 @@ spec:
     team: compliance
     env: prod
 status:
+  bucketName: audit-exports-k3f9x2   # The final S3 name clients use, in both modes.
   endpoint: https://s3.us-east-1.<datum-domain>
   conditions:
     - type: Ready                # False with a reason while the provider is unreachable.
@@ -192,7 +198,8 @@ metadata:
   name: export-job
 spec:
   level: ReadWrite               # ReadOnly, ReadWrite or Admin.
-  buckets: [audit-exports]       # Optional. Empty means every bucket in the project.
+  bucketRefs:                    # Optional. References to Bucket resources; empty means every bucket in the project.
+    - name: audit-exports
 status:
   accessKeyId: <access-key-id>
   secretAccessKey: <secret>      # Only in the create response. Never stored or returned again.
@@ -279,7 +286,8 @@ provider controller.
 - **The provider controller** watches resources of its class. It creates the
   storage account, keeps the provider's identifiers and the root key in its
   own resources, applies buckets at the provider and writes normalized
-  status back: endpoint, `Ready`. It also runs the aggregated API server
+  status back: endpoint, `Ready`. It runs an admission webhook that checks
+  exact bucket names with the provider, and the aggregated API server
   for `AccessKey`, creating, listing and deleting keys directly at the
   provider.
 
@@ -316,10 +324,21 @@ controller's repository, not in this document.
 
 ### Bucket options and their limits
 
-- **Name** must be unique across all regions and all customers. If it's
-  already taken, creation fails and asks for a different name: "Bucket name
-  `audit-exports` is already taken. Choose a different name." Once a bucket
-  is deleted, its name becomes available to anyone.
+- **Name.** `metadata.name` is the Datum name, used by keys and the Portal.
+  The S3 name is set with exactly one of two fields, with no default, and
+  the result is in `status.bucketName`:
+  - **`bucketNamePrefix`:** the controller adds a short suffix and
+    guarantees the name is free, retrying with a new suffix if needed.
+  - **`bucketName`:** an exact name. The validating webhook checks with the
+    provider that it's free, and rejects it right away if not: "Bucket name
+    `audit-exports` is already taken. Choose a different name." Someone
+    else could take the name between the webhook check and the moment the
+    controller creates the bucket. That race is extremely rare, but the
+    controller handles it: the bucket reports `Ready=False` with reason
+    `NameTaken`, and the customer recreates it under another name.
+
+  S3 names are unique across all customers, and a deleted bucket's name
+  becomes available to anyone.
 - **Region** is chosen when the bucket is created and can't be changed.
 - **Versioning** can be enabled and later suspended, unless object lock is on.
 - **Object lock** requires versioning and is set when the bucket is created.
