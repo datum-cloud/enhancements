@@ -98,7 +98,8 @@ The SDK presents these objects, described in the
 [contract](contract.md#object-model):
 
 - a **client** that keeps one tunnel to the gVPC up;
-- a **credential source** the client asks for a credential on every attempt;
+- a **credential source** the client asks for a credential on every attempt and every
+  move;
 - a **device** where packets come from and go to;
 - the **events**, **network** and **counters** the application reads.
 
