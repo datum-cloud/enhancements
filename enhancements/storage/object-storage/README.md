@@ -12,10 +12,10 @@ without opening an account with another vendor. Datum resells storage from a
 third-party provider under a white-label agreement: customers sign up, manage
 and pay only through Datum, and never learn who runs the storage. People
 create and configure buckets from the Portal and `datumctl` with their Datum
-roles, and create S3 access keys with a preset access level. Objects are
-stored and read with any S3 client. The first release covers buckets with
-regions, versioning, object lock and tagging, and access keys that
-are read-only, read-write or admin. Anything beyond that is planned for v2,
+roles, and create S3 access keys whose permissions come from a preset
+storage role. Objects are stored and read with any S3 client. The first
+release covers buckets with regions, versioning, object lock and tagging, and
+access keys that are read-only, read-write or admin. Anything beyond that is planned for v2,
 including full S3 IAM.
 
 ## Motivation
@@ -37,7 +37,7 @@ including full S3 IAM.
 
 - Let a project enable Object Storage and create buckets from the Portal or
   `datumctl`, choosing the region, versioning, object lock and tags.
-- Let a project create S3 access keys with a preset access level, limited to
+- Let a project create S3 access keys with a preset storage role, limited to
   selected buckets if needed, that work with any S3 client.
 - Keep every interaction, and every bill, inside Datum. The storage provider
   is never visible to the customer.
@@ -51,8 +51,8 @@ These are candidates for v2:
   Cyberduck.
 - Full S3 IAM: custom users, groups and policies, and an S3-compatible IAM
   API endpoint for tools such as `aws iam` or Terraform's `aws_iam_*`
-  resources. Full IAM is the long-term goal; v1 starts with preset access
-  levels.
+  resources. Full IAM is the long-term goal; v1 starts with preset storage
+  roles.
 - S3 roles and temporary credentials (STS).
 - Creating, configuring or deleting buckets through the S3 API. In v1,
   buckets are managed only through Datum.
@@ -80,7 +80,7 @@ There are two ways in, each with its own authorization:
   who can issue keys. Datum applies the changes at the provider with a
   credential it keeps for the project.
 - **Working with objects** goes straight to a Datum-branded S3 endpoint with
-  an S3 access key. The key's access level decides what it can do. Requests
+  an S3 access key. The storage role behind the key decides what it can do. Requests
   never pass through Datum, so reads and writes run at the provider's speed
   and Datum pays nothing to move the data.
 
@@ -101,8 +101,10 @@ rather than an exact name, and the Portal shows the result,
 `audit-exports-k3f9x2`, with a copy button.
 
 For their export job, they open **Access keys**, create the key `export-job`,
-choose **Read-write** and limit it to `audit-exports`. The Portal shows the
-secret once:
+choose **Read-write** and limit it to `audit-exports`. Behind the form, the
+Portal makes two calls: it creates a storage user `export-job` with that role
+and bucket, then its first key. If the key fails, the user stays visible and a
+retry reuses it. The Portal shows the secret once:
 
 ```sh
 export AWS_ACCESS_KEY_ID=<access-key-id>
@@ -115,7 +117,7 @@ The same works from the CLI, which prints the secret once:
 
 ```sh
 datumctl objectstorage keys create export-job \
-  --level read-write --bucket audit-exports
+  --role read-write --bucket audit-exports
 ```
 
 Labels, commands and the endpoint here illustrate the flow; they are not
@@ -155,7 +157,7 @@ As a developer, I want to give a partner read access to one bucket without
 exposing anything else. I create the key `partner-reports` with
 **Read-only** access to `reports`. The partner can list and download objects
 in that bucket and nothing more. When the engagement ends, I delete the key,
-and its requests are refused from then on.
+or the storage user behind it, and its requests are refused from then on.
 
 Datum roles decide who can do this. If I only have the viewer role, creating
 a key is refused: "You don't have permission to create access keys in
@@ -163,9 +165,11 @@ project `ml`."
 
 ### API Design
 
-Buckets and access keys are Datum resources in the project. Datum is the
-source of truth for buckets; access keys are served live from the provider.
-In this proposed fragment, a protected bucket is
+Buckets, storage users and access keys are Datum resources in the project.
+Datum is the source of truth for buckets and storage users; access keys are
+served live from the provider. A storage user is an identity with a storage
+role and a set of buckets; its access keys are its credentials, and all of
+them share its permissions. In this proposed fragment, a protected bucket is
 written to by one key. The API group name is not final.
 
 ```yaml
@@ -194,50 +198,91 @@ status:
     - type: Ready                # False with a reason while the provider is unreachable.
       status: "True"
 ---
-apiVersion: keys.objectstorage.datumapis.com/v1alpha1   # Its own group: served by an aggregated API server.
-kind: AccessKey
+apiVersion: objectstorage.datumapis.com/v1alpha1
+kind: ObjectStoreUser            # An identity at the provider. Holds permissions, not credentials.
 metadata:
   name: export-job
 spec:
-  level: ReadWrite               # ReadOnly, ReadWrite or Admin.
-  bucketRefs:                    # Optional. References to Bucket resources; empty means every bucket in the project.
+  roleRef:                       # A storage role. Datum provides ReadOnly, ReadWrite and Admin.
+    name: ReadWrite
+  bucketRefs:                    # References to Bucket resources. Set this or allBuckets, not both.
     - name: audit-exports
+  # allBuckets: true             # Every bucket in the project, including ones created later.
+status:
+  conditions:
+    - type: Ready                # True once the provider has applied this generation's policy.
+      status: "True"
+      observedGeneration: 2
+---
+apiVersion: keys.objectstorage.datumapis.com/v1alpha1   # Its own group: served by an aggregated API server.
+kind: AccessKey
+metadata:
+  name: export-job-2026
+spec:
+  userRef:                       # The storage user this key belongs to. Immutable.
+    name: export-job
 status:
   accessKeyId: <access-key-id>
   secretAccessKey: <secret>      # Only in the create response. Never stored or returned again.
+  user:                          # Filled in when keys are read: the user's role and buckets.
+    roleRef:
+      name: ReadWrite
+    bucketRefs:
+      - name: audit-exports
 ```
 
-> [!WARNING]
-> **`level` is a placeholder for the final shape.** Each access level will
-> probably be its own `ObjectStoreRole` resource, provided by Datum in every
-> project, and an `AccessKey` will reference one instead of naming a level.
-> This document doesn't fix that design or how each role maps to the
-> provider. Those details will live in the object storage and object
-> provider repositories.
+Storage roles are `ObjectStoreRole` resources. Each lists the S3 actions it
+allows, and Datum provides three that every project can use. Customers can
+define their own roles in v2. How roles map to the provider is defined in
+the object storage and provider repositories.
 
-The access levels cover objects only. None of them can create, configure or
+The storage roles cover objects only. None of them can create, configure or
 delete buckets.
 
-| Level | Allows |
+| Role | Allows |
 | --- | --- |
 | `ReadOnly` | List and download objects |
 | `ReadWrite` | `ReadOnly`, plus upload and delete objects |
 | `Admin` | `ReadWrite`, plus object versions, tags, retention and legal holds |
 
-A key's level and buckets can be changed after it's created, and take effect
-within seconds. Its secret can't be shown again; to rotate, create a new key
-and delete the old one.
+- **Buckets.** A user names its buckets in `bucketRefs`, or sets
+  `allBuckets` to reach every bucket in the project. One of the two is
+  required, so an empty list never means every bucket. Deleting a bucket
+  only narrows access: it drops out of every user's policy, and a user left
+  with no buckets can reach nothing and reports `Ready=False` until it's
+  given one.
+- **Changes.** A user's role and buckets can be changed, and the change
+  applies to all of its keys. The provider controller applies it with
+  retries, and `Ready` with an `observedGeneration` matching the user's
+  generation means the provider has accepted the new policy. The provider
+  can take a few more seconds to enforce it everywhere. To revoke access
+  right away, delete the key.
+- **Who can issue keys.** Creating a key requires permission to create keys
+  and permission to change the storage user it names. In the roles Datum
+  provides, both come together, so the same people manage storage users and
+  issue their keys, and nobody can issue a key with more access than a user
+  they could edit.
+- **Rotation.** A key's secret can't be shown again. To rotate, create a
+  second key for the same user, switch to it, and delete the old one. The
+  permissions don't change. This needs two keys per user; the provider's
+  per-user key limit is expected to be two and is to be confirmed.
+- **Deleting a user** deletes its keys at the provider first, then its
+  policy and identity. A finalizer keeps the user until all of that is gone,
+  so a failed delete never leaves working keys without a user.
 
-**How keys are served.** Access keys work like Datum service account keys:
-they're served by an aggregated API server in the provider controller, not
-stored in Datum. Creating
-a key calls the provider right away: it creates the key's identity, attaches
-the policy for its level and buckets, and returns the secret in the create
-response. That is the only time the secret is shown. Listing and reading keys
-asks the provider live and never returns the secret. The provider is the only
-record of a key, so Datum never stores customer secrets. If the provider is
-unreachable, creating, listing and deleting keys fail until it's back, which
-costs nothing extra: without the provider, no key could be used anyway.
+**How users and keys are served.** Storage users are stored in Datum like
+buckets: the provider controller creates each user's identity at the provider
+and applies the policy for its role and buckets, retrying until it matches.
+Access keys work like Datum service account keys: they're served by an
+aggregated API server in the provider controller, not stored in Datum.
+Creating a key is a single call to the provider for a user that's ready, and
+returns the secret in the create response. That is the only time the secret
+is shown. If the call fails, no key exists, and nothing is left to clean up.
+Listing and reading keys asks the provider live, adds each key's user, role
+and buckets from Datum, and never returns the secret. The provider is the
+only record of a key, so Datum never stores customer secrets. If the provider
+is unreachable, creating, listing and deleting keys fail until it's back,
+while buckets and storage users stay readable.
 
 ### How it works
 
@@ -250,10 +295,10 @@ provider, as described above. Because keys
 can't create or change buckets, nothing changes a bucket behind Datum's back,
 and there is nothing to sync.
 
-Each access key is a separate identity at the provider with a standard S3
-policy that Datum generates from its level and buckets. That keeps v2 simple:
+Each storage user is a separate identity at the provider with a standard S3
+policy that Datum generates from its role and buckets. That keeps v2 simple:
 full IAM lets customers write their own policies and groups, and today's
-levels become built-in templates.
+roles become built-in templates.
 
 > [!NOTE]
 > **Datum holds a storage credential for every project.** When the provider
@@ -275,7 +320,8 @@ provider-agnostic, and each storage provider is integrated by its own
 provider controller.
 
 - **The Object Storage service** defines the customer-facing resources
-  (`Bucket`, `AccessKey`) and validates them. It never calls a provider.
+  (`Bucket`, `ObjectStoreUser`, `ObjectStoreRole`, `AccessKey`) and
+  validates them. It never calls a provider.
 - **An operator configures an `ObjectStorageClass`**, a cluster-scoped
   resource that names the provider controller and points at provider-owned
   configuration through `parametersRef`. The class has no provider-specific
@@ -287,8 +333,8 @@ provider controller.
   never choose or see a provider.
 - **The provider controller** watches resources of its class. It creates the
   storage account, keeps the provider's identifiers and the root key in its
-  own resources, applies buckets at the provider and writes normalized
-  status back: endpoint, `Ready`. It runs an admission webhook that checks
+  own resources, applies buckets and storage users at the provider and
+  writes normalized status back: endpoint, `Ready`. It runs an admission webhook that checks
   exact bucket names with the provider, and the aggregated API server
   for `AccessKey`, creating, listing and deleting keys directly at the
   provider.
@@ -321,7 +367,7 @@ status:
 ```
 
 The provider-specific resources, and how the provider controller maps
-buckets, keys and access levels to the provider, are defined in the provider
+buckets, users, keys and roles to the provider, are defined in the provider
 controller's repository, not in this document.
 
 ### Bucket options and their limits
@@ -376,4 +422,4 @@ which is why it waits for v2.
 Every response, endpoint, error and invoice line is Datum's. The provider's
 name, account and endpoints never appear. Each project's storage account is
 separate at the provider, so a key from one project can never reach another
-project's buckets, whatever its level.
+project's buckets, whatever its role.
