@@ -102,8 +102,9 @@ rather than an exact name, and the Portal shows the result,
 
 For their export job, they open **Access keys**, create the key `export-job`,
 choose **Read-write** and limit it to `audit-exports`. Behind the form, the
-Portal creates a storage user `export-job` with that role and bucket, then its
-first key. The Portal shows the secret once:
+Portal makes two calls: it creates a storage user `export-job` with that role
+and bucket, then its first key. If the key fails, the user stays visible and a
+retry reuses it. The Portal shows the secret once:
 
 ```sh
 export AWS_ACCESS_KEY_ID=<access-key-id>
@@ -204,12 +205,14 @@ metadata:
 spec:
   roleRef:                       # A storage role. Datum provides ReadOnly, ReadWrite and Admin.
     name: ReadWrite
-  bucketRefs:                    # Optional. References to Bucket resources; empty means every bucket.
+  bucketRefs:                    # References to Bucket resources. Set this or allBuckets, not both.
     - name: audit-exports
+  # allBuckets: true             # Every bucket in the project, including ones created later.
 status:
   conditions:
-    - type: Ready                # True once the identity and its policy exist at the provider.
+    - type: Ready                # True once the provider has applied this generation's policy.
       status: "True"
+      observedGeneration: 2
 ---
 apiVersion: keys.objectstorage.datumapis.com/v1alpha1   # Its own group: served by an aggregated API server.
 kind: AccessKey
@@ -242,10 +245,30 @@ delete buckets.
 | `ReadWrite` | `ReadOnly`, plus upload and delete objects |
 | `Admin` | `ReadWrite`, plus object versions, tags, retention and legal holds |
 
-A storage user's role and buckets can be changed, and the change applies to
-all of its keys within seconds. A key's secret can't be shown again; to
-rotate, create a second key for the same user, switch to it, and delete the
-old one. The permissions don't change.
+- **Buckets.** A user names its buckets in `bucketRefs`, or sets
+  `allBuckets` to reach every bucket in the project. One of the two is
+  required, so an empty list never means every bucket. Deleting a bucket
+  only narrows access: it drops out of every user's policy, and a user left
+  with no buckets can reach nothing and reports `Ready=False` until it's
+  given one.
+- **Changes.** A user's role and buckets can be changed, and the change
+  applies to all of its keys. The provider controller applies it with
+  retries, and `Ready` with an `observedGeneration` matching the user's
+  generation means the provider has accepted the new policy. The provider
+  can take a few more seconds to enforce it everywhere. To revoke access
+  right away, delete the key.
+- **Who can issue keys.** Creating a key requires permission to create keys
+  and permission to change the storage user it names. In the roles Datum
+  provides, both come together, so the same people manage storage users and
+  issue their keys, and nobody can issue a key with more access than a user
+  they could edit.
+- **Rotation.** A key's secret can't be shown again. To rotate, create a
+  second key for the same user, switch to it, and delete the old one. The
+  permissions don't change. This needs two keys per user; the provider's
+  per-user key limit is expected to be two and is to be confirmed.
+- **Deleting a user** deletes its keys at the provider first, then its
+  policy and identity. A finalizer keeps the user until all of that is gone,
+  so a failed delete never leaves working keys without a user.
 
 **How users and keys are served.** Storage users are stored in Datum like
 buckets: the provider controller creates each user's identity at the provider
