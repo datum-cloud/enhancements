@@ -234,7 +234,7 @@ metadata:
 spec:
   documentRef:
     name: terms-of-service
-  version: v2.0.0                # semantic version; must be higher than every earlier revision
+  version: v2.0.0                # v<major>.<minor>.<patch>; must be higher than every earlier revision
   effectiveDate: "2026-12-01T00:00:00Z"
   changesSummary: Updated the dispute resolution section.
   content:
@@ -446,6 +446,7 @@ says otherwise.
 | `DocumentRevision` | `spec` is unchangeable | CRD rule `self == oldSelf` |
 | `DocumentRevision` | Delete is always refused; a mistaken revision is replaced by publishing a higher version whose `effectiveDate` is no later than its own | Validating webhook |
 | `DocumentRevision` | `documentRef` names an existing `Document` | Validating webhook |
+| `DocumentRevision` | `version` is `v<major>.<minor>.<patch>`: numbers without leading zeros, no pre-release or build suffix, at most 32 characters | CRD schema |
 | `DocumentRevision` | `version` is higher than every earlier revision of the same document | Validating webhook |
 | `DocumentRevision` | The name is the document name, a dash, and the version with each dot replaced by a dash (`terms-of-service-v2-0-0`); `generateName` is refused | CRD rule and validating webhook |
 | `DocumentAcceptance` | `accepterRef` defaults to the caller; `acceptedAt` is always the server time | Mutating webhook |
@@ -473,9 +474,11 @@ create for the same revision, subject, and accepter fails with `AlreadyExists`.
 **One revision per version.** The version check reads a list and can race when
 two publishes of the same version arrive together. The revision name closes
 that race: it is fixed by the document and version, so the API server stores
-one revision and answers the other with `AlreadyExists`. Deletes stay refused
-even for a revision no acceptance names yet, because that check races with an
-acceptance created at the same moment.
+one revision and answers the other with `AlreadyExists`. The limit on `version`
+syntax keeps the version part of the name valid in Kubernetes, which a `+` or an
+uppercase letter from a suffix wouldn't be, and makes each name map back to one
+version. Deletes stay refused even for a revision no acceptance names yet,
+because that check races with an acceptance created at the same moment.
 
 **Replacing a mistaken revision.** Staff publish a higher version whose
 `effectiveDate` is no later than the mistaken one's. Once the replacement is
@@ -499,9 +502,13 @@ The acceptance-status reconciler watches `User` and `Organization` creates so
 that every subject gets a `TermsAccepted` condition, including one that has
 never accepted anything. Without that watch a consumer can't tell "not
 accepted" from "not computed yet". When a `latestRevisionRef` moves, the
-reconciler enqueues every subject of the kinds that revision lists. That
-fan-out is acceptable at today's user count; it runs through the
-controller's rate-limited work queue so it can't flood the API server.
+reconciler enqueues every subject of any kind that the old or the new revision
+lists in `expectedSubjectKinds`. The old kinds matter because a subject whose
+kind the new revision drops no longer owes the document, and its condition would
+otherwise stay stale. Milo recomputes every `User` and `Organization` on any
+`Document` change, which covers both sets without recording the old kinds. That
+fan-out is acceptable at today's user count; it runs through the controller's
+rate-limited work queue so it can't flood the API server.
 
 `TermsAccepted` is the single signal that the rest of the platform checks. It
 is `True` when the subject has an acceptance for the current revision of every
@@ -757,14 +764,15 @@ to port from, not a base to rebase.
    refuse acceptance for another user, refuse a `User` acceptance whose
    subject is another user, refuse a wrong name or content hash, refuse a
    `Document` with `appliesTo` set, refuse a misnamed revision and one sent
-   with `generateName`, refuse a second publish of the same version, refuse a
-   revision delete, show `TermsAccepted=False` on a new user
-   and a new organization, accept for an organization as an owner, refuse a
-   non-owner member, accept for an organization from a platform-context
-   caller, and flip `TermsAccepted` when a new revision takes effect. The
-   user-context read confirms that the `system:authenticated` bindings apply
-   where the portal calls from. The `TermsAccepted` write must leave the
-   subject's other conditions in place.
+   with `generateName`, refuse a version with a pre-release or build suffix,
+   refuse a second publish of the same version, refuse a revision delete, show
+   `TermsAccepted=False` on a new user and a new organization, accept for an
+   organization as an owner, refuse a non-owner member, accept for an
+   organization from a platform-context caller, flip `TermsAccepted` when a new
+   revision takes effect, and recompute it for subjects of a kind that revision
+   drops. The user-context read confirms that the `system:authenticated`
+   bindings apply where the portal calls from. The `TermsAccepted` write must
+   leave the subject's other conditions in place.
 6. **Consumers** (other repositories, separate issues).
    - Load the launch documents legal settles on in Datum's deployment
      configuration.
