@@ -53,8 +53,8 @@ the integration points. Portal screens appear only as consumers. Tracked by
 ## Motivation
 
 Today Datum records no acceptance at all. The cloud-portal onboarding page
-shows "By continuing, you agree to Datum's Terms of Service and Privacy Policy"
-with links to datum.net. Clicking **Agree and continue** stores nothing about
+shows "By continuing, you agree to Datum's Terms of Service and Privacy Policy,
+and to receive periodic emails with updates", with links to datum.net. Clicking **Agree and continue** stores nothing about
 who agreed, to which version, or when. The platform needs a versioned,
 auditable record for compliance, and a way to require acceptance before users
 reach features.
@@ -349,6 +349,10 @@ acceptance signed outside the platform is recorded, are open; see
 
 A revision becomes current on its `effectiveDate`. Users may accept it from the
 moment it is published, so they can accept new terms before the switch.
+
+The clients in this design ask only for the current revision, which they read
+from `latestRevisionRef`. Before a document's first `effectiveDate` that field
+is empty, so they record nothing and prompt nobody.
 
 #### Publish a new revision (staff)
 
@@ -692,7 +696,7 @@ repository.
 | Consumer | Repository | What it does | Depends on |
 | --- | --- | --- | --- |
 | Sign-up and re-accept | `datum-cloud/cloud-portal` | Replaces the "By continuing, you agree" line with real acceptances: the Privacy Policy, acknowledged by the user at sign-up, and the Terms of Service, accepted for the organization by an owner; prompts again when `TermsAccepted` is `False`; moves marketing email to its own optional box | Regenerated SDK; current revisions loaded in the deployment |
-| Command line | `datum-cloud/datumctl` | Records acceptances in the user context, for the user and for an organization they own. It follows each revision's `expectedSubjectKinds`, so it needs no change when a document's subject changes. Merged in datumctl#394 (2026-12-14) and not yet released. Its agreement text still bundles marketing email, which has to be split out | Current revisions loaded in the deployment |
+| Command line | `datum-cloud/datumctl` | Records acceptances in the user context, for the user and for an organization they own. It follows each revision's `expectedSubjectKinds`, so it already handles both kinds. Merged in datumctl#394 (2026-12-14) and not yet released. Three changes remain, listed in [Delivery Plan](#delivery-plan) step 6 | Current revisions loaded in the deployment |
 | Agreement history | `datum-cloud/staff-portal` | Shows each user's and organization's acceptances, and lists users and organizations still pending on the current revision | `agreements-viewer` role |
 | Customer onboarding | `milo-os/crm` | When it finalizes an onboarding submission, records a `DocumentAcceptance` with the organization as subject and the redeeming user as accepter, and keeps a reference to it in its own status. The owner check doesn't apply to it | The platform-service role in [Access Control](#access-control), because crm writes in the platform context |
 
@@ -737,9 +741,9 @@ period.
 
 ## Open Decisions
 
-Two questions remain open. Both are for the platform, and neither has an answer
-yet. The audit question holds back the crm work in step 6; neither question
-holds back the rest of that step.
+Three questions remain open, and none has an answer yet. The first two are for
+the platform; the audit question holds back the crm work in step 6. The third is
+for legal, and affects only the marketing email box in cloud-portal.
 
 <<[UNRESOLVED open decisions ]>>
 
@@ -747,6 +751,7 @@ holds back the rest of that step.
 | --- | --- | --- | --- |
 | Who audits the acceptances platform services write? | None yet; the owner is not yet named | A platform service can record an acceptance for any organization without the owner check, so an owning team has to audit those writes | Access control, Delivery Plan step 6 (crm) |
 | Does cloud-portal's backend still need the platform-context exemption? | None yet | Every portal flow in this design writes in the user context | Admission, access control |
+| Do people who already receive marketing email stay subscribed? | Ask legal; until then keep them, and don't show them the box | They signed up under a line that bundled marketing email with the legal terms. Legal's answer covers how consent is asked from now on, not consent given before | cloud-portal marketing email box |
 
 <<[/UNRESOLVED]>>
 
@@ -781,8 +786,8 @@ to port from, not a base to rebase.
 
 1. **Settle the design.** Done: the engineering decisions above are resolved
    and this enhancement is `implementable`. Legal answered its three questions
-   on 2026-12-10. Two platform questions, raised since, are open; one of them
-   gates the crm work in step 6.
+   on 2026-12-10. Three questions raised since are open; one of them gates the
+   crm work in step 6.
 2. **API types** (`milo-os/milo`). Merged in milo#1085 (2026-12-09).
    Add `pkg/apis/agreements/v1alpha1` and
    register the group everywhere a new group needs it. The Notes graduation
@@ -845,16 +850,21 @@ to port from, not a base to rebase.
       `effectiveDate`, every `User` and `Organization` reads
       `TermsAccepted=True` with reason `NoneRequired`.
    4. Ship cloud-portal before the `effectiveDate`, with both the user prompt
-      and the organization owner prompt. On that date every existing user and
-      organization that hasn't accepted early turns `TermsAccepted=False`, and
-      the portal has to be ready to ask them.
+      and the organization owner prompt. Until that date the portal finds no
+      current revision, so it keeps today's "By continuing, you agree" line and
+      records nothing. On that date every existing user and organization turns
+      `TermsAccepted=False`, and the portal starts asking them.
 
    The work in each repository:
 
    - cloud-portal: regenerate the SDK, record the Privacy Policy at sign-up
      and the Terms of Service from an organization owner, add the next-sign-in
-     and re-accept prompts, and split marketing email into its own box.
-   - datumctl: split marketing email out of the agreement text, then release.
+     and re-accept prompts, word the Privacy Policy as acknowledged, and split
+     marketing email into its own box.
+   - datumctl: split marketing email out of the agreement text, word the
+     Privacy Policy as acknowledged, and ask for the Terms of Service on every
+     new organization. Today it asks only before a person's first one. Then
+     release.
    - staff-portal: agreement and acceptance history views.
    - crm: record a `DocumentAcceptance` when onboarding finalizes. This waits
      until the audit owner is named, because crm needs the
