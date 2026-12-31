@@ -54,10 +54,10 @@ the integration points. Portal screens appear only as consumers. Tracked by
 
 Today Datum records no acceptance at all. The cloud-portal onboarding page
 shows "By continuing, you agree to Datum's Terms of Service and Privacy Policy,
-and to receive periodic emails with updates", with links to datum.net. Clicking **Agree and continue** stores nothing about
-who agreed, to which version, or when. The platform needs a versioned,
-auditable record for compliance, and a way to require acceptance before users
-reach features.
+and to receive periodic emails with updates", with links to datum.net. Clicking
+**Agree and continue** stores nothing about who agreed, to which version, or
+when. The platform needs a versioned, auditable record for compliance, and a way
+to require acceptance before users reach features.
 
 ### Goals
 
@@ -352,7 +352,7 @@ moment it is published, so they can accept new terms before the switch.
 
 The clients in this design ask only for the current revision, which they read
 from `latestRevisionRef`. Before a document's first `effectiveDate` that field
-is empty, so they record nothing and prompt nobody.
+is empty, so they record nothing. No client offers early acceptance yet.
 
 #### Publish a new revision (staff)
 
@@ -770,7 +770,7 @@ Resolved:
 | How does crm onboarding record acceptance? (2026-12-08) | crm creates a `DocumentAcceptance` with the organization as subject and the redeeming user as accepter, and keeps a reference in its own status. crm gets the platform-service role | One system of record, and `TermsAccepted` turns `True` for onboarded organizations | Integrations, access control |
 | Where does `TermsAccepted` live? | A condition on the subject's own status | One place for every consumer to look; no extra resource per user | Controllers, integrations |
 | Does v1 block platform access? (2026-12-08) | No. Gating `PlatformAccess` on `TermsAccepted` is out of milo#707 and gets its own issue later | Ships the record first, without risking locked-out users; the gate needs real `TermsAccepted` data to design against | Integrations |
-| Grace period after a new revision takes effect? | None in the API; publish with a future `effectiveDate` so users can accept early | Keeps the rule simple; the window before the date is the grace period | Lifecycle, controllers |
+| Grace period after a new revision takes effect? | None in the API; the API accepts a scheduled revision before its `effectiveDate`, but no client offers that yet | Keeps the rule simple; a client that offers early acceptance would make the window before the date a grace period | Lifecycle, controllers |
 | Can a minor revision skip re-acceptance? | Not in v1 | Every revision is a legal change until legal says otherwise | Resource model |
 | Can organization admins see members' acceptances for the organization? | Staff only in v1 | The owner rule shows each user only their own records | Access control |
 | Who owns milo#699? | Folded into milo#707; #699 closed as a duplicate | Same work; one tracking issue | Delivery plan |
@@ -851,8 +851,10 @@ to port from, not a base to rebase.
       `TermsAccepted=True` with reason `NoneRequired`.
    4. Ship cloud-portal before the `effectiveDate`, with both the user prompt
       and the organization owner prompt. Until that date the portal finds no
-      current revision, so it keeps today's "By continuing, you agree" line and
-      records nothing. On that date every existing user and organization turns
+      current revision, so it records nothing and keeps today's "By continuing,
+      you agree" line for the Terms and the Privacy Policy only. The separate
+      marketing email box needs no revision, so it doesn't wait for the date.
+      On that date every existing user and organization turns
       `TermsAccepted=False`, and the portal starts asking them.
 
    The work in each repository:
