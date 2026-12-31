@@ -53,11 +53,11 @@ the integration points. Portal screens appear only as consumers. Tracked by
 ## Motivation
 
 Today Datum records no acceptance at all. The cloud-portal onboarding page
-shows "By continuing, you agree to Datum's Terms of Service and Privacy Policy"
-with links to datum.net. Clicking **Agree and continue** stores nothing about
-who agreed, to which version, or when. The platform needs a versioned,
-auditable record for compliance, and a way to require acceptance before users
-reach features.
+shows "By continuing, you agree to Datum's Terms of Service and Privacy Policy,
+and to receive periodic emails with updates", with links to datum.net. Clicking
+**Agree and continue** stores nothing about who agreed, to which version, or
+when. The platform needs a versioned, auditable record for compliance, and a way
+to require acceptance before users reach features.
 
 ### Goals
 
@@ -260,8 +260,14 @@ is checked against the rules frozen with the text the user saw.
 is Datum's Master Services Agreement (MSA), which binds the customer
 organization, so its revisions list only `Organization`, and an organization
 owner accepts it. The Privacy Policy's revisions list only `User`, and each
-user accepts it at sign-up. See [Controllers and Status](#controllers-and-status)
-for how the kinds feed `TermsAccepted`.
+user acknowledges it at sign-up. See
+[Controllers and Status](#controllers-and-status) for how the kinds feed
+`TermsAccepted`.
+
+Users acknowledge the Privacy Policy rather than accept it. The API doesn't
+distinguish the two: an acknowledgement is stored as a `DocumentAcceptance` and
+counts toward `TermsAccepted` like any other. Only the wording that clients
+show differs.
 
 #### DocumentAcceptance
 
@@ -344,6 +350,10 @@ acceptance signed outside the platform is recorded, are open; see
 A revision becomes current on its `effectiveDate`. Users may accept it from the
 moment it is published, so they can accept new terms before the switch.
 
+The clients in this design ask only for the current revision, which they read
+from `latestRevisionRef`. Before a document's first `effectiveDate` that field
+is empty, so they record nothing. No client offers early acceptance yet.
+
 #### Publish a new revision (staff)
 
 1. Staff create a `DocumentRevision` with a higher version and a future
@@ -365,6 +375,13 @@ Policy. The Terms of Service bind the organization and follow the next flow.
 The [agent onboarding design](../../experiences/datumctl/agent-onboarding/README.md)
 has the user agree to both at sign-up; this design stands, and that one needs
 correcting separately.
+
+Users who signed up before acceptance was recorded follow the same steps at
+their next sign-in, once the first revision takes effect. Nothing is backdated.
+
+Marketing email isn't part of this flow's records. It gets its own optional
+box, unchecked by default. A ticked box is stored as a contact group
+membership, never as a `DocumentAcceptance`.
 
 ```mermaid
 sequenceDiagram
@@ -408,7 +425,12 @@ An organization owner accepts the Terms of Service, and any other document
 whose current revision lists `Organization`, on the organization's behalf.
 
 1. cloud-portal asks an owner of the organization to accept when the
-   organization's `TermsAccepted` is `False`.
+   organization's `TermsAccepted` is `False`:
+   - **New organization:** the portal asks the person creating it, as part of
+     creating it. It records the acceptance once that person holds the owner
+     role, because the webhook refuses it earlier.
+   - **Existing organization:** the portal asks an owner at their next sign-in
+     after the first revision takes effect. Nothing is backdated.
 2. The portal creates one `DocumentAcceptance` per document in the user
    context, with the organization as `subjectRef` and the owner as
    `accepterRef`.
@@ -423,7 +445,10 @@ onboarding submission, it creates the `DocumentAcceptance` itself in the
 platform context, with the organization as subject and the user who redeemed
 the invitation as accepter, and stores a reference to it in its own status.
 The owner check doesn't apply, because that user may not be a member yet when
-onboarding finalizes.
+onboarding finalizes. crm can't do this until it holds the platform-service
+role, which waits for an audit owner; see [Access Control](#access-control).
+Until then, cloud-portal asks an owner of an onboarded organization, as for any
+other organization.
 See [Integrations](#integrations).
 
 #### Re-accept after a change (user or organization owner)
@@ -665,12 +690,13 @@ can't erase history.
 
 ### Integrations
 
-Three consumers turn the API into user-visible behavior. Each ships in its own
-repository after the Milo API lands.
+Four consumers turn the API into user-visible behavior. Each ships in its own
+repository.
 
 | Consumer | Repository | What it does | Depends on |
 | --- | --- | --- | --- |
-| Sign-up and re-accept | `datum-cloud/cloud-portal` | Replaces the "By continuing, you agree" line with real acceptances: the Privacy Policy for the user at sign-up, the Terms of Service for the organization from an owner; prompts again when `TermsAccepted` is `False` | Regenerated SDK; current revisions loaded in the deployment |
+| Sign-up and re-accept | `datum-cloud/cloud-portal` | Replaces the "By continuing, you agree" line with real acceptances: the Privacy Policy, acknowledged by the user at sign-up, and the Terms of Service, accepted for the organization by an owner; prompts again when `TermsAccepted` is `False`; moves marketing email to its own optional box | Regenerated SDK; current revisions loaded in the deployment |
+| Command line | `datum-cloud/datumctl` | Records acceptances in the user context, for the user and for an organization they own. It follows each revision's `expectedSubjectKinds`, so it already handles both kinds. Merged in datumctl#394 (2026-12-14) and not yet released. Three changes remain, listed in [Delivery Plan](#delivery-plan) step 6 | Current revisions loaded in the deployment |
 | Agreement history | `datum-cloud/staff-portal` | Shows each user's and organization's acceptances, and lists users and organizations still pending on the current revision | `agreements-viewer` role |
 | Customer onboarding | `milo-os/crm` | When it finalizes an onboarding submission, records a `DocumentAcceptance` with the organization as subject and the redeeming user as accepter, and keeps a reference to it in its own status. The owner check doesn't apply to it | The platform-service role in [Access Control](#access-control), because crm writes in the platform context |
 
@@ -715,20 +741,17 @@ period.
 
 ## Open Decisions
 
-Five questions remain open. The first three are for legal: none changes the
-API, and each must be settled before step 6 turns on acceptance in
-cloud-portal. The last two are for the platform, and neither has an answer yet;
-the audit question also holds back the crm work in step 6.
+Three questions remain open, and none has an answer yet. The first two are for
+the platform; the audit question holds back the crm work in step 6. The third is
+for legal, and affects only the marketing email box in cloud-portal.
 
 <<[UNRESOLVED open decisions ]>>
 
 | Question | Recommendation | Why | Affects |
 | --- | --- | --- | --- |
-| What happens to users who signed up before acceptance was recorded? | Ask them to accept at their next sign-in; don't backfill records | They clicked **Agree and continue**, but the platform stored nothing. A backfilled `DocumentAcceptance` would record an event the system never saw, with no version, timestamp, or context to back it | Integrations (cloud-portal), Delivery Plan step 6 |
-| Which documents does Datum require at launch? | Likely the Terms of Service (MSA) for organizations and the Privacy Policy for users. The Acceptable Use Policy is part of the MSA by reference, so it probably needs no separate acceptance | datum.net also publishes a DPA, SLA, Security Addendum, Subprocessors list, and Website Terms; legal decides which of them need a recorded acceptance | Delivery Plan step 6 (documents loaded in the deployment) |
-| Does the sign-up line keep marketing-email consent bundled with the legal terms? | Ask legal; a separate opt-in is the safer default | Some jurisdictions don't treat consent bundled with legal terms as valid marketing consent. The API records only legal documents either way | cloud-portal sign-up screen |
 | Who audits the acceptances platform services write? | None yet; the owner is not yet named | A platform service can record an acceptance for any organization without the owner check, so an owning team has to audit those writes | Access control, Delivery Plan step 6 (crm) |
 | Does cloud-portal's backend still need the platform-context exemption? | None yet | Every portal flow in this design writes in the user context | Admission, access control |
+| Do people who already receive marketing email stay subscribed? | Ask legal; until then keep them, and don't show them the box | They signed up under a line that bundled marketing email with the legal terms. Legal's answer covers how consent is asked from now on, not consent given before | cloud-portal marketing email box |
 
 <<[/UNRESOLVED]>>
 
@@ -740,11 +763,14 @@ Resolved:
 | Cluster-scoped or namespaced documents? | Cluster-scoped `Document` and `DocumentRevision` | Platform-wide documents; no tenant owns a `legal-documents` namespace | Resource model |
 | Which subjects in v1? | `User` and `Organization` | The Privacy Policy is per user; the Terms of Service (MSA) and contracts such as a DPA are per organization | Resource model, admission |
 | Who is the subject of each launch document? (2026-12-08) | The Terms of Service, now a Master Services Agreement, bind the `Organization` and are accepted by an organization owner. The Privacy Policy is accepted by the `User` at sign-up | The MSA on datum.net binds the customer, which is the organization; privacy is personal to each user | Lifecycle flows, integrations |
+| What happens to users who signed up before acceptance was recorded? (legal, 2026-12-10) | They accept at their next sign-in. Nothing is backdated | The platform stored nothing when they clicked **Agree and continue**. A backfilled `DocumentAcceptance` would record an event the system never saw | Lifecycle flows, Delivery Plan step 6 |
+| Which documents does Datum require at launch? (legal, 2026-12-10) | The Terms of Service and the Privacy Policy. The Terms cover the Acceptable Use Policy, SLA, and DPA, so those need no separate acceptance. The Privacy Policy is acknowledged, not accepted. The subjects are those in the row above, confirmed on 2026-12-31 | The Terms pull in the other three documents | Resource model, Delivery Plan step 6 |
+| Does the sign-up line keep marketing-email consent bundled with the legal terms? (legal, 2026-12-10) | No. Marketing email gets its own optional box, unchecked by default, stored as a contact group membership and never as a `DocumentAcceptance` | Acceptances can't be deleted, but marketing consent must be withdrawable | cloud-portal and `datumctl` agreement text |
 | Which documents count toward a subject's `TermsAccepted`? (2026-12-08) | A document counts only if its current revision's `expectedSubjectKinds` lists the subject's kind. No new field | The kinds are already on each revision and frozen with its text; without the rule every user would owe the MSA and every organization the Privacy Policy | Controllers |
 | How does crm onboarding record acceptance? (2026-12-08) | crm creates a `DocumentAcceptance` with the organization as subject and the redeeming user as accepter, and keeps a reference in its own status. crm gets the platform-service role | One system of record, and `TermsAccepted` turns `True` for onboarded organizations | Integrations, access control |
 | Where does `TermsAccepted` live? | A condition on the subject's own status | One place for every consumer to look; no extra resource per user | Controllers, integrations |
 | Does v1 block platform access? (2026-12-08) | No. Gating `PlatformAccess` on `TermsAccepted` is out of milo#707 and gets its own issue later | Ships the record first, without risking locked-out users; the gate needs real `TermsAccepted` data to design against | Integrations |
-| Grace period after a new revision takes effect? | None in the API; publish with a future `effectiveDate` so users can accept early | Keeps the rule simple; the window before the date is the grace period | Lifecycle, controllers |
+| Grace period after a new revision takes effect? | None in the API; the API accepts a scheduled revision before its `effectiveDate`, but no client offers that yet | Keeps the rule simple; a client that offers early acceptance would make the window before the date a grace period | Lifecycle, controllers |
 | Can a minor revision skip re-acceptance? | Not in v1 | Every revision is a legal change until legal says otherwise | Resource model |
 | Can organization admins see members' acceptances for the organization? | Staff only in v1 | The owner rule shows each user only their own records | Access control |
 | Who owns milo#699? | Folded into milo#707; #699 closed as a duplicate | Same work; one tracking issue | Delivery plan |
@@ -759,9 +785,9 @@ follows in parallel once the API is deployed. The 2025 branches are a reference
 to port from, not a base to rebase.
 
 1. **Settle the design.** Done: the engineering decisions above are resolved
-   and this enhancement is `implementable`. The three questions for legal stay
-   open and gate step 6 only. Two platform questions, raised since, are also
-   open.
+   and this enhancement is `implementable`. Legal answered its three questions
+   on 2026-12-10. Three questions raised since are open; one of them gates the
+   crm work in step 6.
 2. **API types** (`milo-os/milo`). Merged in milo#1085 (2026-12-09).
    Add `pkg/apis/agreements/v1alpha1` and
    register the group everywhere a new group needs it. The Notes graduation
@@ -812,14 +838,35 @@ to port from, not a base to rebase.
      conditions when `TermsAccepted` is written, which the Chainsaw test never
      checks.
 6. **Consumers** (other repositories, separate issues).
-   - Load the launch documents legal settles on in Datum's deployment
-     configuration.
-   - After the documents are loaded, turn on the controller manager's
-     `Agreements` feature gate. Turned on earlier, every `User` and
-     `Organization` reads `TermsAccepted=True` with reason `NoneRequired`.
+
+   Turn on acceptance in this order:
+
+   1. Route the agreements webhooks to the controller manager in Datum's
+      deployment configuration. They fail closed, so until then every write to
+      the API is refused.
+   2. Load the Terms of Service and the Privacy Policy with a future
+      `effectiveDate`. The date isn't chosen yet.
+   3. Turn on the controller manager's `Agreements` feature gate. Until the
+      `effectiveDate`, every `User` and `Organization` reads
+      `TermsAccepted=True` with reason `NoneRequired`.
+   4. Ship cloud-portal before the `effectiveDate`, with both the user prompt
+      and the organization owner prompt. Until that date the portal finds no
+      current revision, so it records nothing and keeps today's "By continuing,
+      you agree" line for the Terms and the Privacy Policy only. The separate
+      marketing email box needs no revision, so it doesn't wait for the date.
+      On that date every existing user and organization turns
+      `TermsAccepted=False`, and the portal starts asking them.
+
+   The work in each repository:
+
    - cloud-portal: regenerate the SDK, record the Privacy Policy at sign-up
-     and the Terms of Service from an organization owner, and add the
-     re-accept prompt.
+     and the Terms of Service from an organization owner, add the next-sign-in
+     and re-accept prompts, word the Privacy Policy as acknowledged, and split
+     marketing email into its own box.
+   - datumctl: split marketing email out of the agreement text, word the
+     Privacy Policy as acknowledged, and ask for the Terms of Service on every
+     new organization. Today it asks only before a person's first one. Then
+     release.
    - staff-portal: agreement and acceptance history views.
    - crm: record a `DocumentAcceptance` when onboarding finalizes. This waits
      until the audit owner is named, because crm needs the
@@ -852,3 +899,6 @@ to port from, not a base to rebase.
   Chainsaw test ([milo-os/milo#1092](https://github.com/milo-os/milo/pull/1092)).
 - 2026-12-30: Version syntax limited, subjects of dropped kinds recomputed, and
   open questions on platform-written acceptances added.
+- 2026-12-31: Confirmed that an organization owner accepts the Terms of Service.
+  Legal's answers of 2026-12-10 recorded, `datumctl` added as a consumer, and
+  the rollout order and the timing of the owner prompt written down.
