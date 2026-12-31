@@ -580,6 +580,10 @@ protected resource declares both `iam.miloapis.com/User` and
 granted on either one can reach acceptances. The only shipped grant to users is
 the one on the `User`.
 
+Nobody is granted `agreements.miloapis.com-acceptance-recorder` until the team
+that audits its writes is named, because its holders skip the organization owner
+check. That team is an open question in [Open Decisions](#open-decisions).
+
 Every signed-in user can read documents and revisions through the pattern Milo
 already uses for public catalogs, such as quota `ResourceRegistration`, billing
 `MeterDefinition`, and service-catalog `Service`. A read-only role is bound to
@@ -802,8 +806,10 @@ to port from, not a base to rebase.
      two together.
    - Unit tests only: refusing a misnamed revision, `generateName`, a second
      publish of a version, and a revision delete; `TermsAccepted=False` for an
-     organization; accepting as an owner; refusing a non-owner member; and
-     accepting from a platform-context caller.
+     organization; accepting as an owner; refusing a non-owner member;
+     accepting from a platform-context caller; and keeping the subject's other
+     conditions when `TermsAccepted` is written, which the Chainsaw test never
+     checks.
 6. **Consumers** (other repositories, separate issues).
    - Load the launch documents legal settles on in Datum's deployment
      configuration.
@@ -814,7 +820,9 @@ to port from, not a base to rebase.
      and the Terms of Service from an organization owner, and add the
      re-accept prompt.
    - staff-portal: agreement and acceptance history views.
-   - crm: record a `DocumentAcceptance` when onboarding finalizes.
+   - crm: record a `DocumentAcceptance` when onboarding finalizes. This waits
+     until the audit owner is named, because crm needs the
+     `agreements.miloapis.com-acceptance-recorder` role.
 
 ## Implementation History
 
