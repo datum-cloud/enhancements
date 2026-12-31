@@ -580,6 +580,10 @@ protected resource declares both `iam.miloapis.com/User` and
 granted on either one can reach acceptances. The only shipped grant to users is
 the one on the `User`.
 
+Nobody is granted `agreements.miloapis.com-acceptance-recorder` until the team
+that audits its writes is named, because its holders skip the organization owner
+check. That team is an open question in [Open Decisions](#open-decisions).
+
 Every signed-in user can read documents and revisions through the pattern Milo
 already uses for public catalogs, such as quota `ResourceRegistration`, billing
 `MeterDefinition`, and service-catalog `Service`. A read-only role is bound to
@@ -713,7 +717,8 @@ period.
 
 Five questions remain open. The first three are for legal: none changes the
 API, and each must be settled before step 6 turns on acceptance in
-cloud-portal. The last two are for the platform, and neither has an answer yet.
+cloud-portal. The last two are for the platform, and neither has an answer yet;
+the audit question also holds back the crm work in step 6.
 
 <<[UNRESOLVED open decisions ]>>
 
@@ -722,7 +727,7 @@ cloud-portal. The last two are for the platform, and neither has an answer yet.
 | What happens to users who signed up before acceptance was recorded? | Ask them to accept at their next sign-in; don't backfill records | They clicked **Agree and continue**, but the platform stored nothing. A backfilled `DocumentAcceptance` would record an event the system never saw, with no version, timestamp, or context to back it | Integrations (cloud-portal), Delivery Plan step 6 |
 | Which documents does Datum require at launch? | Likely the Terms of Service (MSA) for organizations and the Privacy Policy for users. The Acceptable Use Policy is part of the MSA by reference, so it probably needs no separate acceptance | datum.net also publishes a DPA, SLA, Security Addendum, Subprocessors list, and Website Terms; legal decides which of them need a recorded acceptance | Delivery Plan step 6 (documents loaded in the deployment) |
 | Does the sign-up line keep marketing-email consent bundled with the legal terms? | Ask legal; a separate opt-in is the safer default | Some jurisdictions don't treat consent bundled with legal terms as valid marketing consent. The API records only legal documents either way | cloud-portal sign-up screen |
-| Who audits the acceptances platform services write? | None yet; the owner is not yet named | A platform service can record an acceptance for any organization without the owner check, so an owning team has to audit those writes | Access control |
+| Who audits the acceptances platform services write? | None yet; the owner is not yet named | A platform service can record an acceptance for any organization without the owner check, so an owning team has to audit those writes | Access control, Delivery Plan step 6 (crm) |
 | Does cloud-portal's backend still need the platform-context exemption? | None yet | Every portal flow in this design writes in the user context | Admission, access control |
 
 <<[/UNRESOLVED]>>
@@ -802,8 +807,10 @@ to port from, not a base to rebase.
      two together.
    - Unit tests only: refusing a misnamed revision, `generateName`, a second
      publish of a version, and a revision delete; `TermsAccepted=False` for an
-     organization; accepting as an owner; refusing a non-owner member; and
-     accepting from a platform-context caller.
+     organization; accepting as an owner; refusing a non-owner member;
+     accepting from a platform-context caller; and keeping the subject's other
+     conditions when `TermsAccepted` is written, which the Chainsaw test never
+     checks.
 6. **Consumers** (other repositories, separate issues).
    - Load the launch documents legal settles on in Datum's deployment
      configuration.
@@ -814,7 +821,9 @@ to port from, not a base to rebase.
      and the Terms of Service from an organization owner, and add the
      re-accept prompt.
    - staff-portal: agreement and acceptance history views.
-   - crm: record a `DocumentAcceptance` when onboarding finalizes.
+   - crm: record a `DocumentAcceptance` when onboarding finalizes. This waits
+     until the audit owner is named, because crm needs the
+     `agreements.miloapis.com-acceptance-recorder` role.
 
 ## Implementation History
 
